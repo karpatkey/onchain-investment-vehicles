@@ -1,0 +1,23 @@
+{
+  "generator": "ReferralUpgradeBatches",
+  "chain": "ethereum",
+  "chainId": 1,
+  "mastercopy": "0xc130bE3d9B02e56f05CFC4127B0D4d161f7cdfbA",
+  "salt": "0x85bd960a4d23fffe74f2153713ce9ec7812aad35b3fcd6dea3c8e2aa412b501b",
+  "minDelay": 259200,
+  "order": "Precondition: the mastercopy is deployed on this chain and its runtime codehash read back. Sign and execute 1-schedule; after minDelay seconds, execute 2-execute from the Safe or send each fund's executeCalldata to its admin (timelock) from any account. If the mastercopy address changes before execution, cancel each operationId (OIV Safe holds CANCELLER_ROLE).",
+  "files": [
+    "1-schedule-ethereum.json",
+    "2-execute-ethereum.json"
+  ],
+  "funds": [
+    {
+      "name": "USD-Alpha",
+      "shares": "0x6D1a4C0878aD24793b1655ae1f78Cfa4522Ba765",
+      "admin": "0x28F3e7A4c36f297686C4Ee89d7046B0763351bDc",
+      "timelocked": true,
+      "operationId": "0x60ddf2e3fb7de449c319964b007dd21fba0275a8e9e5f22bd8709c74469e4d0b",
+      "executeCalldata": "0x134008d30000000000000000000000006d1a4c0878ad24793b1655ae1f78cfa4522ba765000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000a0000000000000000000000000000000000000000000000000000000000000000085bd960a4d23fffe74f2153713ce9ec7812aad35b3fcd6dea3c8e2aa412b501b00000000000000000000000000000000000000000000000000000000000000644f1ef286000000000000000000000000c130be3d9b02e56f05cfc4127b0d4d161f7cdfba0000000000000000000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ]
+}

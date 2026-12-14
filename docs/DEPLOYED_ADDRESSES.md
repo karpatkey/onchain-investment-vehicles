@@ -152,6 +152,15 @@ Derived from `feat/subscription-referral` in a clean tree (9 remappings, `Factor
 forge 1.7.1 and solc 0.8.34. Deploy from a fresh clone of the merged commit, then record each chain's
 runtime codehash here and add a mainnet fork assertion in the style of `test/DeployedKitSync.t.sol`.
 
+**Fund upgrades.** `script/base/ReferralUpgrade.sol` lists the live funds with their admins (read on-chain
+2026-12-14): six Ethereum and three Robinhood funds behind per-fund `TimelockController`s (3-day delay, OIV Safe
+`0x8b88…A537` proposer, open executor), and HYPE Split on HyperEVM behind its own Safe `0x057d…E8e1` (1 of 5, no
+timelock). `script/ReferralUpgradeBatches.s.sol` writes the Safe batches for a set of funds into
+`script/safe-txs/referral-upgrade-<slug>/` (schedule + execute for timelocked funds, one direct upgrade for the HYPE
+Safe), and `test/ReferralUpgradeFork.t.sol` runs every fund's upgrade and a referral subscription through its real
+admin on a fork, plus each committed batch exactly as written. Pilot: `referral-upgrade-usd-alpha` (kUSD). Schedule
+only after the mastercopy is deployed on that chain and its codehash read back.
+
 ---
 
 ## Superseded — salt v3 (existing funds only: XAUt Carry, WBTC Carry)
