@@ -11,6 +11,34 @@ bytes32 constant SUBSCRIPTION_REQUEST_TOPIC =
     keccak256("SubscriptionRequest(address,uint256,address,address,uint256,uint256,uint64,uint64,uint64)");
 bytes32 constant SUBSCRIPTION_REFERRAL_TOPIC = keccak256("SubscriptionReferral(uint256,bytes32)");
 
+/// @notice Deposit asset whose `transferFrom` re-enters the fund once, before moving tokens (the ERC-777
+///         `tokensToSend` position), with a referral subscription of its own.
+contract ReentrantReferralToken is Mock_ERC20 {
+    IkpkSharesReferral internal target;
+    uint256 internal innerAssets;
+    bytes32 internal innerCode;
+    bool internal armed;
+
+    constructor() Mock_ERC20("REENTRANT", 18) {}
+
+    function arm(IkpkSharesReferral fund, uint256 assets, bytes32 code) external {
+        target = fund;
+        innerAssets = assets;
+        innerCode = code;
+        armed = true;
+        _mint(address(this), assets);
+        _approve(address(this), address(fund), type(uint256).max);
+    }
+
+    function transferFrom(address from, address to, uint256 value) public override returns (bool) {
+        if (armed) {
+            armed = false;
+            target.requestSubscriptionWithReferral(innerAssets, 1, address(this), address(this), innerCode);
+        }
+        return super.transferFrom(from, to, value);
+    }
+}
+
 /// @notice Tests for referral-tagged subscriptions on a fund upgraded to `KpkSharesReferral`
 /// @dev `setUp` upgrades the proxy exactly the way a fund's admin does (`upgradeToAndCall` with no call data), so
 ///      every test below exercises the real post-upgrade surface. The focus is what the feature must not change:
@@ -309,6 +337,75 @@ contract kpkSharesReferralTest is kpkSharesTestBase {
         );
         assertEq(usdc.balanceOf(alice), balanceBefore + assets, "assets refunded to the investor");
         assertEq(kpkSharesContract.subscriptionAssets(address(usdc)), 0, "escrow released");
+    }
+
+    // ============================================================================
+    // Edge Cases
+    // ============================================================================
+
+    /// @notice Called on the bare mastercopy (not through a proxy), the self-delegatecall runs against the
+    ///         mastercopy's own empty storage: it reverts like `requestSubscription` would there, and moves nothing.
+    function testReferralOnMastercopyReverts() public {
+        KpkSharesReferral mastercopy = new KpkSharesReferral();
+        uint256 assets = _usdcAmount(100);
+        vm.prank(alice);
+        usdc.approve(address(mastercopy), type(uint256).max);
+        uint256 aliceBefore = usdc.balanceOf(alice);
+
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(IkpkShares.NotAnApprovedAsset.selector));
+        mastercopy.requestSubscriptionWithReferral(assets, _sharesAmount(100), address(usdc), alice, REFERRAL_CODE);
+
+        assertEq(usdc.balanceOf(alice), aliceBefore, "no tokens pulled");
+        assertEq(usdc.balanceOf(address(mastercopy)), 0, "mastercopy holds nothing");
+        assertEq(mastercopy.requestId(), 0, "no request recorded on the mastercopy");
+    }
+
+    /// @notice A hook-bearing deposit asset that re-enters during the outer `transferFrom` gets its own request; each
+    ///         frame emits `SubscriptionReferral` only for the id it created, with its own code.
+    function testReentrantReferralKeepsIdsAndCodesPaired() public {
+        ReentrantReferralToken token = new ReentrantReferralToken();
+        vm.prank(ops);
+        kpkSharesContract.updateAsset(address(token), false, true, true);
+
+        uint256 outerAssets = 100e18;
+        uint256 innerAssets = 7e18;
+        bytes32 outerCode = bytes32("outer");
+        bytes32 innerCode = bytes32("inner");
+        token.mint(alice, outerAssets);
+        vm.prank(alice);
+        token.approve(address(kpkSharesContract), type(uint256).max);
+        token.arm(IkpkSharesReferral(address(kpkSharesContract)), innerAssets, innerCode);
+
+        uint256 idBefore = kpkSharesContract.requestId();
+        vm.recordLogs();
+        vm.prank(alice);
+        uint256 outerId = referral.requestSubscriptionWithReferral(outerAssets, 1, address(token), alice, outerCode);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        // The inner request completes inside the outer transfer, so it takes the first id.
+        uint256 innerId = idBefore + 1;
+        assertEq(outerId, idBefore + 2, "outer request created after the re-entrant one");
+        assertEq(kpkSharesContract.getRequest(innerId).investor, address(token), "inner investor is the token");
+        assertEq(kpkSharesContract.getRequest(innerId).assetAmount, innerAssets);
+        assertEq(kpkSharesContract.getRequest(outerId).investor, alice, "outer investor is the caller");
+        assertEq(kpkSharesContract.getRequest(outerId).assetAmount, outerAssets);
+
+        uint256 seen;
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].topics.length == 0 || logs[i].topics[0] != SUBSCRIPTION_REFERRAL_TOPIC) continue;
+            uint256 id = uint256(logs[i].topics[1]);
+            bytes32 code = logs[i].topics[2];
+            if (seen == 0) {
+                assertEq(id, innerId, "first referral event belongs to the inner request");
+                assertEq(code, innerCode, "inner request carries the inner code");
+            } else {
+                assertEq(id, outerId, "second referral event belongs to the outer request");
+                assertEq(code, outerCode, "outer request carries the outer code");
+            }
+            seen++;
+        }
+        assertEq(seen, 2, "one referral event per request");
     }
 
     // ============================================================================
