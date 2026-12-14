@@ -15,7 +15,7 @@ Spec: `docs/specs/2026-12-14-subscription-referral-design.md`.
   ) external returns (uint256 requestId);
   function referralVersion() external pure returns (uint256); // returns 1
   ```
-- New `src/KpkSharesReferral.sol`: `contract KpkSharesReferral is KpkShares, IkpkSharesReferral`. `requestSubscriptionWithReferral` = `Address.functionDelegateCall(address(this), abi.encodeCall(KpkShares.requestSubscription, (...)))`, decode the `uint256` id, then `emit SubscriptionReferral(id, referralCode)` unconditionally. Annotated `/// @custom:oz-upgrades-unsafe-allow delegatecall`. No new state variables. No code validation.
+- New `src/KpkSharesReferral.sol`: `contract KpkSharesReferral is KpkShares, IkpkSharesReferral`. `requestSubscriptionWithReferral` = raw `address(this).delegatecall(abi.encodeCall(KpkShares.requestSubscription, (...)))`, re-throwing the inner revert data verbatim on failure (not OZ `Address.functionDelegateCall`, which turns an empty revert into `FailedCall()`), decode the `uint256` id, then `emit SubscriptionReferral(id, referralCode)` unconditionally. Annotated `/// @custom:oz-upgrades-unsafe-allow-reachable delegatecall`. No new state variables. No code validation.
 - Referral mastercopy salt: `keccak256(abi.encodePacked("KpkSharesReferralMastercopy", uint256(1)))`, deployed via `CANONICAL_CREATE2_DEPLOYER` (`script/base/OivChainDeploy.sol:27`). Never part of the factory's or orchestrator's init code.
 - Project checks: `forge fmt --check`, `forge build --sizes`, `forge test` (CI: `.github/workflows/test.yml:42-48`).
 

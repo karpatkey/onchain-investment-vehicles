@@ -40,15 +40,15 @@ New `src/KpkSharesReferral.sol`:
 
 ```solidity
 contract KpkSharesReferral is KpkShares, IkpkSharesReferral {
-    /// @custom:oz-upgrades-unsafe-allow delegatecall
+    /// @custom:oz-upgrades-unsafe-allow-reachable delegatecall
     function requestSubscriptionWithReferral(...) external returns (uint256 id) {
-        id = abi.decode(
-            Address.functionDelegateCall(
-                address(this),
-                abi.encodeCall(KpkShares.requestSubscription, (assetsIn, minSharesOut, subscriptionAsset, receiver))
-            ),
-            (uint256)
+        (bool ok, bytes memory ret) = address(this).delegatecall(
+            abi.encodeCall(KpkShares.requestSubscription, (assetsIn, minSharesOut, subscriptionAsset, receiver))
         );
+        if (!ok) {
+            assembly ("memory-safe") { revert(add(ret, 0x20), mload(ret)) }
+        }
+        id = abi.decode(ret, (uint256));
         emit SubscriptionReferral(id, referralCode);
     }
 
