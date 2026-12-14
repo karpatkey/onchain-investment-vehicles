@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8;
+
+import {Address} from "@openzeppelin/contracts/utils/Address.sol";
+import {KpkShares} from "./kpkShares.sol";
+import {IkpkSharesReferral} from "./IkpkSharesReferral.sol";
+
+/// @title KpkSharesReferral - KpkShares with referral-tagged subscriptions
+/// @author kpk
+/// @notice Upgrade target for funds that opt into referral codes. Adds functions only: no state, so the storage
+///         layout is exactly `KpkShares`'.
+/// @dev A subclass in its own file, rather than an edit to `kpkShares.sol`, because `kpkShares.sol` is in the import
+///      graph of the deployed `KpkOivFactory` and `CcipOivDeployer`: any edit to it, comments included, moves their
+///      CREATE2 addresses. Nothing deployed imports this file.
+contract KpkSharesReferral is KpkShares, IkpkSharesReferral {
+    /// @inheritdoc IkpkSharesReferral
+    /// @dev Delegatecalls `requestSubscription` on `address(this)` (the proxy), the OZ `Multicall` construction:
+    ///      same storage, same `msg.sender`, so tokens are pulled from and the request is recorded for the real
+    ///      caller, and reverts bubble unchanged. A direct call is impossible: `requestSubscription` is external and
+    ///      not virtual, and the state it writes is private to `KpkShares`. Called on the mastercopy itself, the
+    ///      inner call reverts on its empty, initializer-disabled storage (no approved assets).
+    /// @custom:oz-upgrades-unsafe-allow delegatecall
+    function requestSubscriptionWithReferral(
+        uint256 assetsIn,
+        uint256 minSharesOut,
+        address subscriptionAsset,
+        address receiver,
+        bytes32 referralCode
+    ) external returns (uint256 requestId) {
+        requestId = abi.decode(
+            Address.functionDelegateCall(
+                address(this),
+                abi.encodeCall(KpkShares.requestSubscription, (assetsIn, minSharesOut, subscriptionAsset, receiver))
+            ),
+            (uint256)
+        );
+        emit SubscriptionReferral(requestId, referralCode);
+    }
+
+    /// @inheritdoc IkpkSharesReferral
+    function referralVersion() external pure returns (uint256) {
+        return 1;
+    }
+}
