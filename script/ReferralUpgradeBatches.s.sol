@@ -23,7 +23,9 @@ import {ReferralUpgrade} from "./base/ReferralUpgrade.sol";
 contract ReferralUpgradeBatches is Script {
     function run() external {
         string[] memory names = vm.envString("FUNDS", ",");
-        string memory dir = string.concat("script/safe-txs/", vm.envString("OUT"));
+        string memory out = vm.envString("OUT");
+        require(bytes(out).length > 0, "OUT is empty");
+        string memory dir = string.concat("script/safe-txs/", out);
         require(names.length > 0, "FUNDS is empty");
 
         ReferralUpgrade.Fund[] memory group = new ReferralUpgrade.Fund[](names.length);
@@ -38,6 +40,10 @@ contract ReferralUpgradeBatches is Script {
             }
         }
 
+        // Regenerating into a previous output must not leave its files behind (e.g. a timelocked set's schedule and
+        // execute files under a Safe-administered set's manifest). Only a directory holding a generator manifest is
+        // cleared, so a mistyped OUT cannot remove anything else.
+        if (vm.exists(string.concat(dir, "/manifest.json"))) vm.removeDir(dir, true);
         vm.createDir(dir, true);
         string memory chain = chainName(group[0].chainId);
         string[] memory files;

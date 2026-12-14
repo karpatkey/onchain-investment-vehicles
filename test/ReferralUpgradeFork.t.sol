@@ -11,27 +11,31 @@ import {KpkShares} from "src/kpkShares.sol";
 import {IkpkShares} from "src/IkpkShares.sol";
 import {IkpkSharesReferral} from "src/IkpkSharesReferral.sol";
 import {DeployKpkSharesReferral} from "script/DeployKpkSharesReferral.s.sol";
+import {ReferralUpgradeBatches} from "script/ReferralUpgradeBatches.s.sol";
 import {ReferralUpgrade} from "script/base/ReferralUpgrade.sol";
 
 /// @title  ReferralUpgradeForkTest
-/// @notice Upgrades every live fund in `ReferralUpgrade.funds()` to the `KpkSharesReferral` mastercopy on a fork of its
-///         chain, through its real admin, then runs a referral subscription through to approval:
+/// @notice Upgrades live funds to the `KpkSharesReferral` mastercopy on a fork of their chain, through their real
+///         admins, then runs a referral subscription through to approval:
 ///         - registry vs chain: the recorded admin holds `DEFAULT_ADMIN_ROLE`; a timelock has `MIN_DELAY`, the OIV Safe
 ///           as proposer and an open executor; a fund not yet upgraded does not support referrals;
 ///         - the upgrade keeps name, symbol, supply, request counter, the last request and the approved assets;
 ///         - after it, `referralVersion() == 1` and a referral request is created, tagged and approved.
-///         The committed Safe batches under `script/safe-txs/referral-upgrade-*` are executed exactly as written.
+///         Two entry points: every fund in `ReferralUpgrade.funds()` with registry-built calldata, and every committed
+///         batch directory `script/safe-txs/referral-upgrade-*` with the calldata exactly as written in its files.
 /// @dev    Fork tests at the latest block: each needs its chain's RPC (`MAINNET_URL`, `RH_URL`, `HYPEREVM_URL`) and
-///         skips without it. They follow the real rollout instead of pinning a block: steps already taken on-chain
-///         (mastercopy deployed, upgrade scheduled, fund upgraded) are not replayed, and the end state is asserted
-///         either way, so scheduling or executing the pilot does not turn them red.
+///         skips without it. They follow the real rollout instead of pinning a block. Per fund, steps already taken
+///         on-chain (mastercopy deployed, upgrade scheduled, fund upgraded) are not replayed, and the end state is
+///         asserted either way, so a schedule or execution in progress, including a batch executed only for some of
+///         its funds, does not turn them red.
 contract ReferralUpgradeForkTest is Test {
     using stdJson for string;
 
     bytes32 internal constant ERC1967_IMPLEMENTATION_SLOT =
         0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc;
     bytes32 internal constant CODE = bytes32("fork-test");
-    string internal constant PILOT_DIR = "script/safe-txs/referral-upgrade-usd-alpha";
+    string internal constant BATCHES_ROOT = "script/safe-txs";
+    string internal constant BATCH_PREFIX = "referral-upgrade-";
 
     struct Snapshot {
         string name;
@@ -45,6 +49,15 @@ contract ReferralUpgradeForkTest is Test {
     /// @notice The registry upgrades to the address the deploy script pins. Not a fork test: runs everywhere.
     function test_registryMastercopyIsTheDeployScriptPin() public {
         assertEq(ReferralUpgrade.mastercopy(), new DeployKpkSharesReferral().EXPECTED_REFERRAL_MASTERCOPY());
+    }
+
+    /// @notice Each committed batch directory holds exactly the files its manifest lists, named as the generator
+    ///         names them, and its manifest agrees with the registry. Not a fork test: runs everywhere.
+    function test_committedBatchDirectoriesMatchTheirManifests() public {
+        uint256 dirs = _forEachBatchDir(0, false);
+        assertGt(dirs, 0, "no referral-upgrade-* batch directory");
+        // The pilot is the reviewed record of what was signed: it stays committed after execution.
+        assertTrue(vm.isDir(string.concat(BATCHES_ROOT, "/referral-upgrade-usd-alpha")), "pilot batch missing");
     }
 
     // ── Every live fund, through its admin ──────────────────────────────────────────────────────
@@ -61,40 +74,21 @@ contract ReferralUpgradeForkTest is Test {
         _upgradeAllOn(999);
     }
 
-    // ── The committed pilot batch ───────────────────────────────────────────────────────────────
+    // ── Every committed batch, exactly as written ───────────────────────────────────────────────
 
-    /// @notice The USD Alpha batches upgrade the real fund when executed exactly as committed: the schedule batch from
-    ///         the OIV Safe, then, once the delay has passed, the execute batch from an unprivileged account. Steps the
-    ///         real rollout has already taken are not replayed: the calldata checks always run, and the end state is
-    ///         asserted either way.
-    function test_pilotBatchUpgradesUsdAlpha() public {
-        if (!_fork(1)) return;
-        ReferralUpgrade.Fund memory fund = ReferralUpgrade.fundByName("USD-Alpha");
-        _assertRegistry(fund);
-        new DeployKpkSharesReferral().run();
-        Snapshot memory before = _snapshot(fund);
-
-        string memory manifest = vm.readFile(string.concat(PILOT_DIR, "/manifest.json"));
-        assertEq(manifest.readAddress(".mastercopy"), ReferralUpgrade.mastercopy(), "manifest mastercopy");
-        assertEq(manifest.readBytes32(".funds[0].operationId"), ReferralUpgrade.operationId(fund), "operation id");
-        bytes memory schedule = _checkBatch(string.concat(PILOT_DIR, "/1-schedule-ethereum.json"), fund, true);
-        bytes memory execute = _checkBatch(string.concat(PILOT_DIR, "/2-execute-ethereum.json"), fund, false);
-
-        if (_implementation(fund) != ReferralUpgrade.mastercopy()) {
-            TimelockControllerUpgradeable timelock = TimelockControllerUpgradeable(payable(fund.admin));
-            bytes32 op = ReferralUpgrade.operationId(fund);
-            if (!timelock.isOperation(op)) _send(ReferralUpgrade.OIV_SAFE, fund.admin, schedule);
-            assertTrue(timelock.isOperationPending(op), "upgrade not scheduled");
-            if (timelock.getTimestamp(op) > block.timestamp) vm.warp(timelock.getTimestamp(op));
-            _send(makeAddr("anyone"), fund.admin, execute);
-            assertTrue(timelock.isOperationDone(op), "upgrade not executed");
-        }
-
-        _assertUpgraded(fund, before);
-        _referralLifecycle(fund);
+    function test_ethereumBatchesUpgradeTheirFunds() public {
+        _executeBatchesOn(1);
     }
 
-    // ── Helpers ─────────────────────────────────────────────────────────────────────────────────
+    function test_robinhoodBatchesUpgradeTheirFunds() public {
+        _executeBatchesOn(4663);
+    }
+
+    function test_hyperevmBatchesUpgradeTheirFunds() public {
+        _executeBatchesOn(999);
+    }
+
+    // ── Drivers ─────────────────────────────────────────────────────────────────────────────────
 
     function _upgradeAllOn(uint256 chainId) internal {
         if (!_fork(chainId)) return;
@@ -103,15 +97,141 @@ contract ReferralUpgradeForkTest is Test {
         uint256 n;
         for (uint256 i = 0; i < f.length; i++) {
             if (f[i].chainId != chainId) continue;
-            _assertRegistry(f[i]);
-            Snapshot memory before = _snapshot(f[i]);
-            _upgradeViaAdmin(f[i]);
-            _assertUpgraded(f[i], before);
-            _referralLifecycle(f[i]);
+            bytes memory first = f[i].timelocked ? ReferralUpgrade.scheduleCall(f[i]) : ReferralUpgrade.upgradeCall();
+            _upgradeAndExercise(f[i], first, ReferralUpgrade.executeCall(f[i]));
             n++;
         }
         assertGt(n, 0, "no fund on this chain");
     }
+
+    function _executeBatchesOn(uint256 chainId) internal {
+        if (!_fork(chainId)) return;
+        new DeployKpkSharesReferral().run();
+        _forEachBatchDir(chainId, true);
+    }
+
+    /// @dev Visits every `referral-upgrade-*` directory: checks its files against its manifest and the registry, and,
+    ///      when `execute`, upgrades each of its funds on `chainId` through the batch's own calldata.
+    function _forEachBatchDir(uint256 chainId, bool execute) internal returns (uint256 visited) {
+        Vm.DirEntry[] memory entries = vm.readDir(BATCHES_ROOT);
+        for (uint256 d = 0; d < entries.length; d++) {
+            if (!entries[d].isDir || !vm.contains(entries[d].path, string.concat("/", BATCH_PREFIX))) continue;
+            string memory manifest = vm.readFile(string.concat(entries[d].path, "/manifest.json"));
+            if (execute && manifest.readUint(".chainId") != chainId) continue;
+            (ReferralUpgrade.Fund[] memory group, bytes[] memory first, bytes[] memory second) =
+                _checkBatchDir(entries[d].path, manifest);
+            if (execute) {
+                for (uint256 i = 0; i < group.length; i++) {
+                    _upgradeAndExercise(group[i], first[i], second[i]);
+                }
+            }
+            visited++;
+        }
+    }
+
+    /// @dev Registry check, upgrade (skipping what the real rollout already did), state kept, referral lifecycle.
+    ///      `first` is `schedule` for a timelocked fund and `upgradeToAndCall` for a Safe-administered one; `second`
+    ///      is `execute` (ignored for a Safe-administered fund).
+    function _upgradeAndExercise(ReferralUpgrade.Fund memory fund, bytes memory first, bytes memory second) internal {
+        _assertRegistry(fund);
+        Snapshot memory before = _snapshot(fund);
+        _upgradeViaAdmin(fund, first, second);
+        _assertUpgraded(fund, before);
+        _referralLifecycle(fund);
+    }
+
+    // ── Batch files ─────────────────────────────────────────────────────────────────────────────
+
+    /// @dev Checks a batch directory and returns its funds with the calldata its files hold for each, in order.
+    function _checkBatchDir(string memory dir, string memory manifest)
+        internal
+        returns (ReferralUpgrade.Fund[] memory group, bytes[] memory first, bytes[] memory second)
+    {
+        uint256 chainId = manifest.readUint(".chainId");
+        assertEq(manifest.readAddress(".mastercopy"), ReferralUpgrade.mastercopy(), string.concat(dir, ": mastercopy"));
+        assertEq(manifest.readBytes32(".salt"), ReferralUpgrade.SALT, string.concat(dir, ": salt"));
+        assertEq(manifest.readUint(".minDelay"), ReferralUpgrade.MIN_DELAY, string.concat(dir, ": minDelay"));
+
+        uint256 n;
+        while (vm.keyExistsJson(manifest, string.concat(".funds[", vm.toString(n), "]"))) n++;
+        assertGt(n, 0, string.concat(dir, ": no funds"));
+        group = new ReferralUpgrade.Fund[](n);
+        for (uint256 i = 0; i < n; i++) {
+            string memory key = string.concat(".funds[", vm.toString(i), "]");
+            group[i] = ReferralUpgrade.fundByName(manifest.readString(string.concat(key, ".name")));
+            assertEq(group[i].chainId, chainId, string.concat(dir, ": fund on another chain"));
+            assertEq(
+                manifest.readAddress(string.concat(key, ".shares")), group[i].shares, string.concat(dir, ": shares")
+            );
+            assertEq(manifest.readAddress(string.concat(key, ".admin")), group[i].admin, string.concat(dir, ": admin"));
+            assertEq(
+                manifest.readBool(string.concat(key, ".timelocked")), group[i].timelocked, string.concat(dir, ": kind")
+            );
+            if (group[i].timelocked) {
+                assertEq(
+                    manifest.readBytes32(string.concat(key, ".operationId")),
+                    ReferralUpgrade.operationId(group[i]),
+                    string.concat(dir, ": operation id")
+                );
+            }
+        }
+
+        // Exactly the files the generator writes for this admin kind, and nothing else in the directory.
+        string memory chain = new ReferralUpgradeBatches().chainName(chainId);
+        string[] memory files = manifest.readStringArray(".files");
+        string[] memory expected = new string[](group[0].timelocked ? 2 : 1);
+        if (group[0].timelocked) {
+            expected[0] = string.concat("1-schedule-", chain, ".json");
+            expected[1] = string.concat("2-execute-", chain, ".json");
+        } else {
+            expected[0] = string.concat("1-upgrade-", chain, ".json");
+        }
+        assertEq(files.length, expected.length, string.concat(dir, ": manifest file count"));
+        for (uint256 i = 0; i < files.length; i++) {
+            assertEq(files[i], expected[i], string.concat(dir, ": manifest file name"));
+        }
+        assertEq(vm.readDir(dir).length, files.length + 1, string.concat(dir, ": files not listed in manifest.json"));
+
+        if (group[0].timelocked) {
+            first = _checkBatchFile(string.concat(dir, "/", files[0]), chainId, ReferralUpgrade.OIV_SAFE, group, 0);
+            second = _checkBatchFile(string.concat(dir, "/", files[1]), chainId, ReferralUpgrade.OIV_SAFE, group, 1);
+        } else {
+            first = _checkBatchFile(string.concat(dir, "/", files[0]), chainId, group[0].admin, group, 2);
+            second = new bytes[](n);
+        }
+    }
+
+    /// @dev One Transaction Builder file: chain, Safe, and exactly one call per fund, each the call the registry builds
+    ///      (`kind` 0 schedule, 1 execute, 2 direct upgrade), so a hand-edited file fails here. Returns the calldata.
+    function _checkBatchFile(
+        string memory path,
+        uint256 chainId,
+        address safe,
+        ReferralUpgrade.Fund[] memory group,
+        uint8 kind
+    ) internal view returns (bytes[] memory data) {
+        string memory batch = vm.readFile(path);
+        assertEq(batch.readString(".chainId"), vm.toString(chainId), string.concat(path, ": chainId"));
+        assertEq(batch.readAddress(".meta.createdFromSafeAddress"), safe, string.concat(path, ": Safe"));
+        assertFalse(
+            vm.keyExistsJson(batch, string.concat(".transactions[", vm.toString(group.length), "]")),
+            string.concat(path, ": more calls than funds")
+        );
+        data = new bytes[](group.length);
+        for (uint256 i = 0; i < group.length; i++) {
+            string memory key = string.concat(".transactions[", vm.toString(i), "]");
+            address to = kind == 2 ? group[i].shares : group[i].admin;
+            bytes memory expected = kind == 0
+                ? ReferralUpgrade.scheduleCall(group[i])
+                : kind == 1 ? ReferralUpgrade.executeCall(group[i]) : ReferralUpgrade.upgradeCall();
+            assertEq(batch.readAddress(string.concat(key, ".to")), to, string.concat(path, ": target"));
+            assertEq(batch.readString(string.concat(key, ".value")), "0", string.concat(path, ": value"));
+            data[i] = batch.readBytes(string.concat(key, ".data"));
+            assertEq(data[i], expected, string.concat(path, ": calldata differs from ReferralUpgrade"));
+        }
+    }
+
+    // ── Per-fund steps ──────────────────────────────────────────────────────────────────────────
 
     function _fork(uint256 chainId) internal returns (bool) {
         string memory env = chainId == 1 ? "MAINNET_URL" : chainId == 4663 ? "RH_URL" : "HYPEREVM_URL";
@@ -145,39 +265,33 @@ contract ReferralUpgradeForkTest is Test {
         }
     }
 
-    /// @dev Takes only the steps the real rollout has not: an upgraded fund is left alone, and a scheduled operation is
-    ///      executed rather than scheduled again.
-    function _upgradeViaAdmin(ReferralUpgrade.Fund memory fund) internal {
-        if (_implementation(fund) == ReferralUpgrade.mastercopy()) return;
+    /// @dev Takes only the steps the real rollout has not: an upgraded fund is left alone, a scheduled operation is
+    ///      executed rather than scheduled again (a cancelled one has no record left and is scheduled afresh).
+    function _upgradeViaAdmin(ReferralUpgrade.Fund memory fund, bytes memory first, bytes memory second) internal {
+        address impl = _implementation(fund);
+        if (impl == ReferralUpgrade.mastercopy()) return;
         if (!fund.timelocked) {
-            _send(fund.admin, fund.shares, ReferralUpgrade.upgradeCall());
+            _send(fund.admin, fund.shares, first);
             return;
         }
         TimelockControllerUpgradeable timelock = TimelockControllerUpgradeable(payable(fund.admin));
         bytes32 op = ReferralUpgrade.operationId(fund);
-        if (!timelock.isOperation(op)) _send(ReferralUpgrade.OIV_SAFE, fund.admin, ReferralUpgrade.scheduleCall(fund));
+        if (timelock.isOperationDone(op)) {
+            revert(
+                string.concat(
+                    fund.name,
+                    ": the referral upgrade was executed, but the implementation is now ",
+                    vm.toString(impl),
+                    ". It was changed after the upgrade (rollback or newer version); update ReferralUpgrade."
+                )
+            );
+        }
+        if (!timelock.isOperation(op)) _send(ReferralUpgrade.OIV_SAFE, fund.admin, first);
         uint256 t = block.timestamp;
         if (timelock.getTimestamp(op) > t) vm.warp(timelock.getTimestamp(op));
-        _send(makeAddr("anyone"), fund.admin, ReferralUpgrade.executeCall(fund));
+        _send(makeAddr("anyone"), fund.admin, second);
+        assertTrue(timelock.isOperationDone(op), string.concat(fund.name, ": upgrade not executed"));
         vm.warp(t);
-    }
-
-    /// @dev Checks a committed Transaction Builder batch holds exactly the one call the registry builds for `fund`, so
-    ///      a hand-edited file fails here, and returns its calldata.
-    function _checkBatch(string memory path, ReferralUpgrade.Fund memory fund, bool schedule)
-        internal
-        view
-        returns (bytes memory data)
-    {
-        string memory batch = vm.readFile(path);
-        assertEq(batch.readString(".chainId"), vm.toString(fund.chainId), "batch chainId");
-        assertEq(batch.readAddress(".meta.createdFromSafeAddress"), ReferralUpgrade.OIV_SAFE, "batch Safe");
-        bytes memory expected = schedule ? ReferralUpgrade.scheduleCall(fund) : ReferralUpgrade.executeCall(fund);
-        assertEq(batch.readAddress(".transactions[0].to"), fund.admin, "batch target");
-        assertEq(batch.readString(".transactions[0].value"), "0", "batch value");
-        data = batch.readBytes(".transactions[0].data");
-        assertEq(data, expected, "batch calldata differs from ReferralUpgrade");
-        assertFalse(vm.keyExistsJson(batch, ".transactions[1]"), "batch must hold exactly one call");
     }
 
     function _send(address from, address to, bytes memory data) internal {
@@ -219,7 +333,7 @@ contract ReferralUpgradeForkTest is Test {
     ///      itself `OPERATOR` through the fund's admin, on the fork only.
     function _referralLifecycle(ReferralUpgrade.Fund memory fund) internal {
         KpkShares shares = KpkShares(fund.shares);
-        IkpkShares.ApprovedAsset memory asset = _depositAsset(shares);
+        IkpkShares.ApprovedAsset memory asset = _depositAsset(fund);
         uint256 amount = 100 * 10 ** asset.decimals;
         address investor = makeAddr(string.concat("investor-", fund.name));
         deal(asset.asset, investor, amount);
@@ -252,12 +366,17 @@ contract ReferralUpgradeForkTest is Test {
         assertGt(shares.balanceOf(investor), 0, string.concat(fund.name, ": shares minted"));
     }
 
-    function _depositAsset(KpkShares shares) internal view returns (IkpkShares.ApprovedAsset memory a) {
+    function _depositAsset(ReferralUpgrade.Fund memory fund) internal view returns (IkpkShares.ApprovedAsset memory a) {
+        KpkShares shares = KpkShares(fund.shares);
         address[] memory assets = shares.getApprovedAssets();
         for (uint256 i = 0; i < assets.length; i++) {
             a = shares.getApprovedAsset(assets[i]);
             if (a.canDeposit) return a;
         }
-        revert("fund has no deposit asset");
+        revert(
+            string.concat(
+                fund.name, ": no asset accepts deposits, so referrals are moot here; drop the fund from ReferralUpgrade"
+            )
+        );
     }
 }

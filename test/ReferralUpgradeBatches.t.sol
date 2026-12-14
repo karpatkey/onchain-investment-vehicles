@@ -50,6 +50,9 @@ contract ReferralUpgradeBatchesTest is Test {
         ReferralUpgrade.Fund memory hype = ReferralUpgrade.fundByName("HYPE-Split");
         vm.setEnv("FUNDS", "HYPE-Split");
         script.run();
+        // Regenerating into the same OUT replaces the previous output instead of leaving its files behind.
+        assertFalse(vm.exists(string.concat(OUT_PATH, "/1-schedule-ethereum.json")), "stale schedule file left");
+        assertFalse(vm.exists(string.concat(OUT_PATH, "/2-execute-ethereum.json")), "stale execute file left");
         string memory upgrade = vm.readFile(string.concat(OUT_PATH, "/1-upgrade-hyperevm.json"));
         assertEq(upgrade.readString(".chainId"), "999");
         assertEq(upgrade.readAddress(".meta.createdFromSafeAddress"), hype.admin, "HYPE batch Safe");
