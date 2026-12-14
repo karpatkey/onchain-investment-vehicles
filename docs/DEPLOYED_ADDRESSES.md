@@ -135,6 +135,25 @@ Per-chain notes:
 
 ---
 
+## `KpkSharesReferral` mastercopy — upgrade target for referral codes (not yet deployed)
+
+| Contract | CREATE2 address (same on every chain) | Salt |
+|---|---|---|
+| `KpkSharesReferral` mastercopy | `0xc130bE3d9B02e56f05CFC4127B0D4d161f7cdfbA` | `keccak256(abi.encodePacked("KpkSharesReferralMastercopy", uint256(1)))` |
+
+A `KpkShares` subclass adding `requestSubscriptionWithReferral` and the `SubscriptionReferral` event
+(spec: `docs/specs/2026-12-14-subscription-referral-design.md`). It is **not a factory input**: the salt-v4
+factory keeps `0x729F…72fC`, and funds it deploys run plain `KpkShares`. A fund opts in by its admin calling
+`upgradeToAndCall(0xc130…dfbA, "")`. It lives in its own files, so it moves no salt-v4 address.
+
+Deployed by `script/DeployKpkSharesReferral.s.sol`, which refuses to deploy unless its prediction equals its
+`EXPECTED_REFERRAL_MASTERCOPY` (the address above); `test/ReferralMastercopySync.t.sol` asserts they agree.
+Derived from `feat/subscription-referral` in a clean tree (9 remappings, `FactoryAddressSync` green) with
+forge 1.7.1 and solc 0.8.34. Deploy from a fresh clone of the merged commit, then record each chain's
+runtime codehash here and add a mainnet fork assertion in the style of `test/DeployedKitSync.t.sol`.
+
+---
+
 ## Superseded — salt v3 (existing funds only: XAUt Carry, WBTC Carry)
 
 Deployed **2026-07-24**. The MultiSend unwrap-adapter fix changed `KpkOivFactory`'s runtime, so its CREATE2 address moved; `KpkSharesDeployer` takes the factory address as a constructor argument and `CcipOivDeployer` takes it as an immutable, so **all three moved together**. Only `Empty` keeps its address. Salts are `uint256(3)`.

@@ -4,6 +4,8 @@
 
 The `kpkShares` contract is a tokenized fund implementation that allows users to subscribe for and receive fund shares, as well as redeem shares for underlying assets. It implements a request-based system with operator approval, comprehensive fee management, and multi-asset support.
 
+An optional subclass, `KpkSharesReferral`, adds referral-tagged subscriptions for funds that opt in by upgrading to it — see [Referral Extension](#referral-extension-kpksharesreferral).
+
 ## Contract Architecture
 
 ### Inheritance Chain
@@ -74,6 +76,7 @@ OPERATOR (0x523a704056dcd17bcf83bed8b68c59416dac1119be77755efe3bde0a64e46e0c)
 | `updateAsset` | ❌ | ✅ | ❌ | ❌ |
 | `processRequests` | ❌ | ✅ | ❌ | ❌ |
 | `requestSubscription` | ❌ | ❌ | ❌ | ✅ |
+| `requestSubscriptionWithReferral` | ❌ | ❌ | ❌ | ✅ (funds upgraded to `KpkSharesReferral` only) |
 | `requestRedemption` | ❌ | ❌ | ❌ | ✅ |
 | `cancelSubscription` | ❌ | ❌ | ✅ (investor or receiver, after TTL) | ❌ |
 | `cancelRedemption` | ❌ | ❌ | ✅ (investor or receiver, after TTL) | ❌ |
@@ -141,6 +144,27 @@ Request Creation → Pending → Processing → Approved/Rejected/Expired
 - **Expiry Handling**: Expired requests in `approveRequests` are automatically rejected during processing
 - **Expiry Events**: `SubscriptionRequestExpired` or `RedemptionRequestExpired` emitted when requests expire
 
+## Referral Extension (KpkSharesReferral)
+
+`KpkSharesReferral` is an optional `KpkShares` subclass that adds referral-tagged subscriptions: a subscription request can carry a referral code, recorded in an event of the same transaction so referral fees can be computed off-chain. It adds functions only — no new state — so the storage layout is exactly `KpkShares`'. **Not all funds support it**: funds deployed by the factory run plain `KpkShares`, and a fund carries the extension only after its admin upgrades the proxy to the `KpkSharesReferral` mastercopy (`upgradeToAndCall(referralMastercopy, "")`).
+
+### requestSubscriptionWithReferral
+- **Signature**: `requestSubscriptionWithReferral(uint256 assetsIn, uint256 minSharesOut, address subscriptionAsset, address receiver, bytes32 referralCode) returns (uint256 requestId)`
+- **Behavior**: Identical to `requestSubscription` — same checks, transfers, escrow, revert errors, and `investor = caller` — plus it emits `SubscriptionReferral(requestId, referralCode)` right after `SubscriptionRequest`. The code is recorded unconditionally: any value, zero included.
+- **Referral Code**: A `bytes32`, e.g. a short string right-padded to 32 bytes; in viem: `stringToHex(code, { size: 32 })`. Not validated on-chain: anyone can put any code, zero included, on their own request. The code-to-payee mapping and any fee payout are off-chain.
+- **Indexing**: `SubscriptionReferral` carries only the request id and the code, by design. Subscriptions are asynchronous: the request transaction knows only the *requested* amounts (already in `SubscriptionRequest`, same transaction), while the settled assets and minted shares arrive later in `SubscriptionApproval` from the operator's `processRequests` transaction — or the request is denied, cancelled or expires and pays nothing. Index the code onto the request record keyed by `(chainId, fund, requestId)` and take payout amounts from the approval. Join on `requestId`, never on log adjacency: a re-entrant deposit token can put other logs between `SubscriptionRequest` and `SubscriptionReferral`.
+- **Payout integration** (off-chain; the contract cannot enforce these):
+  - **Key on `(chainId, fund, requestId)`.** A multi-chain fund has the same shares address on every chain, each with its own id counter.
+  - **Allowlist funds.** Fund deployment is permissionless and any fund can upgrade to the public referral mastercopy, so an attacker-run fund emits genuine-looking `SubscriptionReferral` and `SubscriptionApproval` events. Pay only for a curated `(chainId, fund)` list.
+  - **Don't pay on gross approved volume.** Subscribe → approve → redeem → repeat counts the same capital again each cycle, and a second address defeats a self-referral check. Pay on net or time-weighted holdings, or keep the rate at or below the redemption fee.
+  - **Attribute per request.** `receiver` is caller-chosen, so a 1-unit request can tag any address with any code; never bind a referee to a referrer through `receiver` or across requests.
+  - **Compare raw bytes against a canonical registry.** The same human code has many encodings (case, padding side, Unicode normalisation). Register codes in one form, e.g. `[a-z0-9_-]{1,32}`, store the `bytes32`, never decode on-chain codes to text for matching, and count only events at or after the code's registration.
+  - **Wait for finality.** A reorg can reassign a `requestId` to a different request.
+- **Availability**: Only on funds upgraded to `KpkSharesReferral`; call `requestSubscription` elsewhere.
+
+### referralVersion()
+- **Feature Probe**: Returns `1` on funds running the referral extension. On plain `KpkShares` the call reverts (`KpkShares` has no fallback), which frontends treat as "referrals unsupported" and fall back to `requestSubscription`.
+
 ## Asset and Shares Flow Analysis
 
 The kpkShares contract manages a tokenized fund with asynchronous subscription and redemption processes. Below is a detailed breakdown of asset and shares flows for each user interaction:
@@ -160,6 +184,7 @@ The kpkShares contract manages a tokenized fund with asynchronous subscription a
 | Function | Asset Origin | Asset Destination | Asset Amount | Shares Origin | Shares Destination | Shares Amount | State Changes |
 |----------|--------------|-------------------|--------------|---------------|-------------------|---------------|---------------|
 | `requestSubscription` | Investor's wallet | kpkShares contract (escrow) | Full asset amount | None (not minted yet) | None | None | Assets transferred to escrow, `subscriptionAssets[asset]` increased, request PENDING (shares calculated during approval) |
+| `requestSubscriptionWithReferral` | Investor's wallet | kpkShares contract (escrow) | Full asset amount | None (not minted yet) | None | None | Same flow as `requestSubscription`, plus `SubscriptionReferral` emitted right after `SubscriptionRequest` (upgraded funds only) |
 | `cancelSubscription` | kpkShares contract (escrow) | Investor's wallet | Full original amount | None | None | None | `subscriptionAssets[asset]` decreased, request CANCELLED |
 | `processRequests` (approve) | kpkShares contract (escrow) | Portfolio Safe | Full asset amount | None (newly minted) | Receiver's wallet | Calculated shares | `subscriptionAssets[asset]` decreased, request PROCESSED, shares minted |
 | `processRequests` (reject) | kpkShares contract (escrow) | Investor's wallet | Full original amount | None | None | None | `subscriptionAssets[asset]` decreased, request REJECTED |
@@ -269,6 +294,7 @@ The kpkShares contract manages a tokenized fund with asynchronous subscription a
 - **Asset Events**: Asset addition, removal, configuration updates
 - **System Events**: TTL updates (only when values change), parameter changes
 - **Expiry Events**: `SubscriptionRequestExpired` and `RedemptionRequestExpired` emitted when requests expire during processing
+- **Referral Events**: `SubscriptionReferral(requestId, referralCode)` (both indexed) emitted by `requestSubscriptionWithReferral` right after the `SubscriptionRequest` it creates — only on funds upgraded to `KpkSharesReferral`
 
 ### Event Indexing
 - Critical events are indexed for efficient filtering
@@ -314,6 +340,7 @@ The kpkShares contract manages a tokenized fund with asynchronous subscription a
 - **ERC20**: Standard token interface
 - **ERC165**: Interface detection support
 - **Custom Interface**: IkpkShares for fund-specific operations
+- **Referral Interface**: IkpkSharesReferral, implemented by funds upgraded to `KpkSharesReferral` (reverts on plain `KpkShares` — not ERC-165 detectable)
 
 ## Deployment & Initialization
 
