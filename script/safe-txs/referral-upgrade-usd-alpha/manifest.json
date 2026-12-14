@@ -1,4 +1,5 @@
 {
+  "generator": "ReferralUpgradeBatches",
   "chain": "ethereum",
   "chainId": 1,
   "mastercopy": "0xc130bE3d9B02e56f05CFC4127B0D4d161f7cdfbA",

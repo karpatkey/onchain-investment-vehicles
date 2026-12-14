@@ -173,8 +173,23 @@ contract ReferralUpgradeForkTest is Test {
                     ReferralUpgrade.operationId(group[i]),
                     string.concat(dir, ": operation id")
                 );
+                // Operators may send this straight to the timelock instead of using the execute batch.
+                assertEq(
+                    manifest.readBytes(string.concat(key, ".executeCalldata")),
+                    ReferralUpgrade.executeCall(group[i]),
+                    string.concat(dir, ": executeCalldata")
+                );
             }
         }
+
+        assertTrue(
+            vm.keyExistsJson(manifest, ".generator"), string.concat(dir, ": not written by ReferralUpgradeBatches")
+        );
+        assertEq(
+            manifest.readString(".generator"),
+            new ReferralUpgradeBatches().GENERATOR(),
+            string.concat(dir, ": not written by ReferralUpgradeBatches")
+        );
 
         // Exactly the files the generator writes for this admin kind, and nothing else in the directory.
         string memory chain = new ReferralUpgradeBatches().chainName(chainId);

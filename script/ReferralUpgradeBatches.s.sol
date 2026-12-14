@@ -2,6 +2,7 @@
 pragma solidity ^0.8.0;
 
 import {Script, console} from "forge-std/Script.sol";
+import {stdJson} from "forge-std/StdJson.sol";
 import {ReferralUpgrade} from "./base/ReferralUpgrade.sol";
 
 /// @title  ReferralUpgradeBatches
@@ -17,14 +18,24 @@ import {ReferralUpgrade} from "./base/ReferralUpgrade.sol";
 ///         All funds in one run must share a chain and an admin kind. `test/ReferralUpgradeFork.t.sol` executes every
 ///         committed batch on a fork against the real admins.
 ///
+///         `OUT` must be named `referral-upgrade-<slug>`. Regenerating into a previous output replaces it; any other
+///         existing directory is refused, never cleared.
+///
 /// Usage:
 ///   FUNDS=USD-Alpha OUT=referral-upgrade-usd-alpha \
 ///     forge script script/ReferralUpgradeBatches.s.sol:ReferralUpgradeBatches
 contract ReferralUpgradeBatches is Script {
+    using stdJson for string;
+
+    /// @notice Stamped into every manifest this script writes; only a directory carrying it is ever rewritten.
+    string public constant GENERATOR = "ReferralUpgradeBatches";
+    string public constant OUT_PREFIX = "referral-upgrade-";
+
     function run() external {
         string[] memory names = vm.envString("FUNDS", ",");
         string memory out = vm.envString("OUT");
-        require(bytes(out).length > 0, "OUT is empty");
+        string[] memory segments = vm.split(out, "/");
+        require(vm.indexOf(segments[segments.length - 1], OUT_PREFIX) == 0, "OUT must be named referral-upgrade-<slug>");
         string memory dir = string.concat("script/safe-txs/", out);
         require(names.length > 0, "FUNDS is empty");
 
@@ -40,10 +51,7 @@ contract ReferralUpgradeBatches is Script {
             }
         }
 
-        // Regenerating into a previous output must not leave its files behind (e.g. a timelocked set's schedule and
-        // execute files under a Safe-administered set's manifest). Only a directory holding a generator manifest is
-        // cleared, so a mistyped OUT cannot remove anything else.
-        if (vm.exists(string.concat(dir, "/manifest.json"))) vm.removeDir(dir, true);
+        _clearPreviousOutput(dir);
         vm.createDir(dir, true);
         string memory chain = chainName(group[0].chainId);
         string[] memory files;
@@ -60,6 +68,31 @@ contract ReferralUpgradeBatches is Script {
         }
         vm.writeFile(string.concat(dir, "/manifest.json"), _manifest(group, files));
         console.log("Wrote", dir);
+    }
+
+    /// @dev Removes this generator's previous output from `dir`: the files its manifest lists, then the manifest. A
+    ///      directory without this generator's manifest must be empty, else the run reverts, so another tool's files
+    ///      (e.g. a CCIP wiring batch, whose directory also holds a `manifest.json`) are never touched. Files the
+    ///      manifest does not list stay, and `test/ReferralUpgradeFork.t.sol` fails on them.
+    function _clearPreviousOutput(string memory dir) internal {
+        if (!vm.exists(dir)) return;
+        string memory manifestPath = string.concat(dir, "/manifest.json");
+        if (!vm.exists(manifestPath)) {
+            require(vm.readDir(dir).length == 0, "OUT exists and was not written by this generator");
+            return;
+        }
+        string memory manifest = vm.readFile(manifestPath);
+        require(
+            vm.keyExistsJson(manifest, ".generator")
+                && keccak256(bytes(manifest.readString(".generator"))) == keccak256(bytes(GENERATOR)),
+            "OUT exists and was not written by this generator"
+        );
+        string[] memory files = manifest.readStringArray(".files");
+        for (uint256 i = 0; i < files.length; i++) {
+            string memory path = string.concat(dir, "/", files[i]);
+            if (vm.exists(path)) vm.removeFile(path);
+        }
+        vm.removeFile(manifestPath);
     }
 
     function chainName(uint256 chainId) public pure returns (string memory) {
@@ -155,7 +188,9 @@ contract ReferralUpgradeBatches is Script {
             fileList = string.concat(fileList, i == 0 ? "" : ",", '"', files[i], '"');
         }
         return string.concat(
-            '{"chain":"',
+            '{"generator":"',
+            GENERATOR,
+            '","chain":"',
             chainName(group[0].chainId),
             '","chainId":',
             vm.toString(group[0].chainId),

@@ -35,16 +35,44 @@ contract ReferralUpgradeBatchesTest is Test {
         vm.expectRevert(bytes("ReferralUpgrade: unknown fund USD-Alfa"));
         script.run();
 
+        // OUT must name a referral batch: another tool's directory is never a target.
+        vm.setEnv("FUNDS", "USD-Alpha");
+        vm.setEnv("OUT", "ccip-wire-arc");
+        vm.expectRevert(bytes("OUT must be named referral-upgrade-<slug>"));
+        script.run();
+        assertTrue(vm.exists("script/safe-txs/ccip-wire-arc/manifest.json"), "ccip-wire-arc touched");
+
+        // An existing directory with someone else's manifest, or any files and no manifest, is refused, not cleared.
+        string memory foreign = "out/referral-upgrade-batches-test-foreign";
+        vm.createDir(foreign, true);
+        vm.writeFile(string.concat(foreign, "/manifest.json"), '{"chain":"arc","files":["keep.json"]}');
+        vm.writeFile(string.concat(foreign, "/keep.json"), "{}");
+        vm.setEnv("OUT", "../../out/referral-upgrade-batches-test-foreign");
+        vm.expectRevert(bytes("OUT exists and was not written by this generator"));
+        script.run();
+        vm.removeFile(string.concat(foreign, "/manifest.json"));
+        vm.expectRevert(bytes("OUT exists and was not written by this generator"));
+        script.run();
+        assertTrue(vm.exists(string.concat(foreign, "/keep.json")), "foreign file removed");
+        vm.removeDir(foreign, true);
+        vm.setEnv("OUT", OUT);
+
         // Timelocked fund: reproduces the committed pilot exactly (calldata, target, value, Safe, chain).
         vm.setEnv("FUNDS", "USD-Alpha");
         script.run();
         _assertSameBatch("1-schedule-ethereum.json");
         _assertSameBatch("2-execute-ethereum.json");
+        string memory generated = vm.readFile(string.concat(OUT_PATH, "/manifest.json"));
+        string memory committed = vm.readFile(string.concat(PILOT_DIR, "/manifest.json"));
         assertEq(
-            vm.readFile(string.concat(OUT_PATH, "/manifest.json")).readBytes32(".funds[0].operationId"),
-            vm.readFile(string.concat(PILOT_DIR, "/manifest.json")).readBytes32(".funds[0].operationId"),
-            "manifest operation id"
+            generated.readBytes32(".funds[0].operationId"), committed.readBytes32(".funds[0].operationId"), "op id"
         );
+        assertEq(
+            generated.readBytes(".funds[0].executeCalldata"),
+            ReferralUpgrade.executeCall(ReferralUpgrade.fundByName("USD-Alpha")),
+            "manifest executeCalldata"
+        );
+        assertEq(generated.readString(".generator"), script.GENERATOR(), "manifest generator stamp");
 
         // Safe-administered fund: one direct upgrade, proposed from the fund's own Safe.
         ReferralUpgrade.Fund memory hype = ReferralUpgrade.fundByName("HYPE-Split");
