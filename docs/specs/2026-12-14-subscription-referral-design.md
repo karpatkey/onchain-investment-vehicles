@@ -74,6 +74,7 @@ contract KpkSharesReferral is KpkShares, IkpkSharesReferral {
 | Salt-v5 re-rollout with an edited `kpkShares.sol` (rejected) | Gives every new fund referrals and a proper ERC-165 id, at the cost of redeploying the factory, orchestrator and mastercopy kit on every chain. |
 | Separate `ReferralRegistry` contract (rejected) | No upgrade, but EOAs need a second tx, so the code is not in the subscription tx. |
 | Trailing-calldata tag on `requestSubscription` (rejected) | Invisible in the ABI, unencodable in Safe UI, Zodiac Roles acceptance unverified. |
+| Deposit data (investor, receiver, asset, amounts) in `SubscriptionReferral` (rejected) | Subscriptions are async: the request tx carries requested amounts only, while settled assets and minted shares arrive later in `SubscriptionApproval` from the operator's `processRequests` tx, and a request may instead be denied, cancelled or expire. The payout join on `(fund, requestId)` is needed regardless, and the request-time fields would duplicate `SubscriptionRequest`, emitted just before in the same tx. Tagging `SubscriptionApproval` itself would need an edit to `kpkShares.sol`. |
 
 ## Backward compatibility
 

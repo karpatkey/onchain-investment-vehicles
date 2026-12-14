@@ -152,6 +152,7 @@ Request Creation → Pending → Processing → Approved/Rejected/Expired
 - **Signature**: `requestSubscriptionWithReferral(uint256 assetsIn, uint256 minSharesOut, address subscriptionAsset, address receiver, bytes32 referralCode) returns (uint256 requestId)`
 - **Behavior**: Identical to `requestSubscription` — same checks, transfers, escrow, revert errors, and `investor = caller` — plus it emits `SubscriptionReferral(requestId, referralCode)` right after `SubscriptionRequest`. The code is recorded unconditionally: any value, zero included.
 - **Referral Code**: A `bytes32`, e.g. a short string right-padded to 32 bytes; in viem: `stringToHex(code, { size: 32 })`. Not validated on-chain — the code-to-payee mapping and any fee payout are off-chain, joining `SubscriptionReferral` to `SubscriptionApproval` on `(fund, requestId)` so only approved subscriptions pay.
+- **Indexing**: `SubscriptionReferral` carries only the request id and the code, by design. Subscriptions are asynchronous: the request transaction knows only the *requested* amounts (already in `SubscriptionRequest`, same transaction), while the settled assets and minted shares arrive later in `SubscriptionApproval` from the operator's `processRequests` transaction — or the request is denied, cancelled or expires and pays nothing. Index the code onto the request record keyed by `(fund, requestId)` and take payout amounts from the approval.
 - **Availability**: Only on funds upgraded to `KpkSharesReferral`; call `requestSubscription` elsewhere.
 
 ### referralVersion()
