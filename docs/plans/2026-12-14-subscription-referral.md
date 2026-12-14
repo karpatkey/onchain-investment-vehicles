@@ -54,11 +54,11 @@ Acceptance: `forge fmt --check` clean; `forge test --match-path test/kpkShares.R
 
 ## Task 2: Upgrade safety
 
-Files: new `test/kpkShares.ReferralUpgrade.sol`; `.github/workflows/test.yml` only if Node is missing for OZ validation.
+Files: new `test/kpkShares.ReferralUpgrade.sol`.
 
-1. Toolchain smoke test first: `Upgrades.validateUpgrade` of `kpkShares.sol:KpkShares` against itself as reference. Every existing test uses `UnsafeUpgrades`, so the `npx @openzeppelin/upgrades-core` FFI path (and its support for solc 0.8.34 output) has never run here. If it cannot run, use the fallback for step 3: a test or CI step diffing `forge inspect KpkShares storageLayout` against `forge inspect KpkSharesReferral storageLayout` (must be identical). Record which one is used.
+1. Toolchain smoke test first: `Upgrades.validateUpgrade` of `kpkShares.sol:KpkShares` against itself as reference. Outcome: the OZ FFI path runs, but aborts with "Found multiple contracts" after any incremental build, so the suite uses the artifact-based fallback below; OZ validation was run once after `forge clean` and passed.
 2. Upgrade test: proxy on `new KpkShares()` (in-tree source = live code) with a pending subscription and settled state → `upgradeToAndCall(new KpkSharesReferral(), "")` by admin → pending request approves, balances/roles/assets intact, `requestSubscriptionWithReferral` works afterwards. Non-admin upgrade reverts.
-3. Layout: `Upgrades.validateUpgrade("KpkSharesReferral.sol", opts)` with `opts.referenceContract = "kpkShares.sol:KpkShares"` must pass (only the annotated delegatecall allowed), or the step-1 fallback.
+3. Layout: compare the `storageLayout` artifacts of `KpkShares` and `KpkSharesReferral` (count, label, slot, offset).
 4. Test names contain capital-U `Upgrade` (e.g. `testUpgradeToReferralKeepsPendingRequest`); existing `testUpgrade*` names already run under `no_match_test = "upgrade"` (`foundry.toml:27`). Confirm with `forge test --list | grep ReferralUpgrade`.
 
 Acceptance: both tests pass and appear in `forge test --list`; CI runs them (Node present or added).

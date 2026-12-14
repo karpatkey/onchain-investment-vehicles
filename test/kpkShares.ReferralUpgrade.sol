@@ -2,31 +2,53 @@
 pragma solidity ^0.8.0;
 
 import "./kpkShares.TestBase.sol";
-import {Options} from "openzeppelin-foundry-upgrades/Options.sol";
-import {Upgrades} from "openzeppelin-foundry-upgrades/Upgrades.sol";
 import {KpkSharesReferral} from "src/KpkSharesReferral.sol";
 
 /// @notice Upgrade-safety tests for `KpkSharesReferral` as an upgrade target of `KpkShares`
-/// @dev The OZ validations shell out to `@openzeppelin/upgrades-core` via npx (FFI; `ffi = true` in foundry.toml)
-///      and read `out/build-info`. They need a build-info that contains each validated contract exactly once:
-///      a clean or CI build produces one, but incremental rebuilds can leave several copies of `kpkShares.sol`
-///      behind - if these tests fail with "Found multiple contracts", run `forge clean` first. The npx invocation
-///      needs Node on PATH, which CI's ubuntu-latest runners have.
 contract kpkSharesReferralUpgradeTest is kpkSharesTestBase {
+    string internal constant KPK_SHARES_ARTIFACT = "out/kpkShares.sol/KpkShares.json";
+    string internal constant REFERRAL_ARTIFACT = "out/KpkSharesReferral.sol/KpkSharesReferral.json";
+
+    /// @dev One `storageLayout.storage` entry. Forge ABI-encodes JSON objects with keys in alphabetical order
+    ///      (astId, contract, label, offset, slot, type), so field ORDER must stay as is; names are free.
+    struct StorageEntry {
+        uint256 astId;
+        string layoutOf;
+        string label;
+        uint256 offset;
+        string slot;
+        string typeId;
+    }
+
     function setUp() public virtual override {
         super.setUp();
     }
 
     // ============================================================================
-    // OZ Upgrade-Safety Validation
+    // Storage Layout
     // ============================================================================
 
-    /// @notice `KpkSharesReferral` must be a valid upgrade of `KpkShares`: identical storage layout, and only the
-    ///         findings its source annotates (`unsafe-allow-reachable delegatecall`, `unsafe-allow missing-initializer`).
-    function testUpgradeOzValidatesReferralAgainstKpkShares() public {
-        Options memory opts;
-        opts.referenceContract = "kpkShares.sol:KpkShares";
-        Upgrades.validateUpgrade("KpkSharesReferral.sol", opts);
+    /// @notice `KpkSharesReferral` must declare no state: its storage layout is `KpkShares`' entry for entry.
+    /// @dev Reads the compiler's `storageLayout` output (`extra_output` in foundry.toml). OZ `Upgrades.validateUpgrade`
+    ///      was rejected for this: it aborts with "Found multiple contracts" whenever an incremental build leaves more
+    ///      than one build-info, so it only passes after `forge clean`. The OZ parents use ERC-7201 namespaced storage
+    ///      and do not appear here; their source is shared and unchanged. Types are not compared: struct type ids
+    ///      embed AST ids, which can differ between builds; label, slot and offset suffice.
+    function testUpgradeReferralStorageLayoutMatchesKpkShares() public view {
+        StorageEntry[] memory baseLayout = _storageLayout(KPK_SHARES_ARTIFACT);
+        StorageEntry[] memory layout = _storageLayout(REFERRAL_ARTIFACT);
+
+        assertGt(baseLayout.length, 0, "KpkShares storage layout missing from the artifact");
+        assertEq(layout.length, baseLayout.length, "KpkSharesReferral must add no state variables");
+        for (uint256 i = 0; i < layout.length; i++) {
+            assertEq(layout[i].label, baseLayout[i].label, "storage label differs");
+            assertEq(layout[i].slot, baseLayout[i].slot, "storage slot differs");
+            assertEq(layout[i].offset, baseLayout[i].offset, "storage offset differs");
+        }
+    }
+
+    function _storageLayout(string memory artifact) internal view returns (StorageEntry[] memory) {
+        return abi.decode(vm.parseJson(vm.readFile(artifact), ".storageLayout.storage"), (StorageEntry[]));
     }
 
     // ============================================================================
