@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8;
 
-import {Address} from "@openzeppelin/contracts/utils/Address.sol";
 import {KpkShares} from "./kpkShares.sol";
 import {IkpkSharesReferral} from "./IkpkSharesReferral.sol";
 
@@ -18,9 +17,11 @@ contract KpkSharesReferral is KpkShares, IkpkSharesReferral {
     /// @inheritdoc IkpkSharesReferral
     /// @dev Delegatecalls `requestSubscription` on `address(this)` (the proxy), the OZ `Multicall` construction:
     ///      same storage, same `msg.sender`, so tokens are pulled from and the request is recorded for the real
-    ///      caller, and reverts bubble unchanged. A direct call is impossible: `requestSubscription` is external and
-    ///      not virtual, and the state it writes is private to `KpkShares`. Called on the mastercopy itself, the
-    ///      inner call reverts on its empty, initializer-disabled storage (no approved assets).
+    ///      caller. A direct call is impossible: `requestSubscription` is external and not virtual, and the state it
+    ///      writes is private to `KpkShares`. Called on the mastercopy itself, the inner call reverts on its empty,
+    ///      initializer-disabled storage (no approved assets).
+    ///      Revert data is re-thrown byte for byte, empty included: OZ `Address.functionDelegateCall` would turn an
+    ///      empty revert (e.g. USDT's `transferFrom`) into `FailedCall()`, unlike the plain path.
     /// @custom:oz-upgrades-unsafe-allow-reachable delegatecall
     function requestSubscriptionWithReferral(
         uint256 assetsIn,
@@ -29,13 +30,16 @@ contract KpkSharesReferral is KpkShares, IkpkSharesReferral {
         address receiver,
         bytes32 referralCode
     ) external returns (uint256 id) {
-        id = abi.decode(
-            Address.functionDelegateCall(
-                address(this),
+        (bool ok, bytes memory ret) = address(this)
+            .delegatecall(
                 abi.encodeCall(KpkShares.requestSubscription, (assetsIn, minSharesOut, subscriptionAsset, receiver))
-            ),
-            (uint256)
-        );
+            );
+        if (!ok) {
+            assembly ("memory-safe") {
+                revert(add(ret, 0x20), mload(ret))
+            }
+        }
+        id = abi.decode(ret, (uint256));
         emit SubscriptionReferral(id, referralCode);
     }
 

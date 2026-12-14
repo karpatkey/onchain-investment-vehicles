@@ -39,6 +39,17 @@ contract ReentrantReferralToken is Mock_ERC20 {
     }
 }
 
+/// @notice Deposit asset whose `transferFrom` reverts with no data, as mainnet USDT does on a failed `require`.
+contract EmptyRevertToken is Mock_ERC20 {
+    constructor() Mock_ERC20("EMPTY", 6) {}
+
+    function transferFrom(address, address, uint256) public pure override returns (bool) {
+        assembly {
+            revert(0, 0)
+        }
+    }
+}
+
 /// @notice Tests for referral-tagged subscriptions on a fund upgraded to `KpkSharesReferral`
 /// @dev `setUp` upgrades the proxy exactly the way a fund's admin does (`upgradeToAndCall` with no call data), so
 ///      every test below exercises the real post-upgrade surface. The focus is what the feature must not change:
@@ -359,6 +370,30 @@ contract kpkSharesReferralTest is kpkSharesTestBase {
         assertEq(usdc.balanceOf(alice), aliceBefore, "no tokens pulled");
         assertEq(usdc.balanceOf(address(mastercopy)), 0, "mastercopy holds nothing");
         assertEq(mastercopy.requestId(), 0, "no request recorded on the mastercopy");
+    }
+
+    /// @notice An empty revert from the deposit token reaches the caller as an empty revert on both paths. A wrapper
+    ///         built on OZ `Address` would surface `FailedCall()` here instead.
+    function testReferralEmptyRevertMatchesPlainPath() public {
+        EmptyRevertToken token = new EmptyRevertToken();
+        vm.prank(ops);
+        kpkSharesContract.updateAsset(address(token), false, true, true);
+
+        vm.prank(alice);
+        (bool plainOk, bytes memory plainErr) = address(kpkSharesContract)
+            .call(abi.encodeCall(IkpkShares.requestSubscription, (1e6, 1, address(token), alice)));
+        vm.prank(alice);
+        (bool referralOk, bytes memory referralErr) = address(kpkSharesContract)
+            .call(
+                abi.encodeCall(
+                    IkpkSharesReferral.requestSubscriptionWithReferral, (1e6, 1, address(token), alice, REFERRAL_CODE)
+                )
+            );
+
+        assertFalse(plainOk, "plain path must revert");
+        assertFalse(referralOk, "referral path must revert");
+        assertEq(plainErr.length, 0, "plain path reverts with empty data");
+        assertEq(referralErr, plainErr, "referral path must revert with the plain path's data");
     }
 
     /// @notice A hook-bearing deposit asset that re-enters during the outer `transferFrom` gets its own request; each
