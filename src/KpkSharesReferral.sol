@@ -28,15 +28,15 @@ contract KpkSharesReferral is KpkShares, IkpkSharesReferral {
         address subscriptionAsset,
         address receiver,
         bytes32 referralCode
-    ) external returns (uint256 requestId) {
-        requestId = abi.decode(
+    ) external returns (uint256 id) {
+        id = abi.decode(
             Address.functionDelegateCall(
                 address(this),
                 abi.encodeCall(KpkShares.requestSubscription, (assetsIn, minSharesOut, subscriptionAsset, receiver))
             ),
             (uint256)
         );
-        emit SubscriptionReferral(requestId, referralCode);
+        emit SubscriptionReferral(id, referralCode);
     }
 
     /// @inheritdoc IkpkSharesReferral

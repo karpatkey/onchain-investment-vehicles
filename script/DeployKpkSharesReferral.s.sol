@@ -24,12 +24,21 @@ contract DeployKpkSharesReferral is OivChainDeploy {
     bytes32 public constant SALT_SHARES_REFERRAL_MASTERCOPY =
         keccak256(abi.encodePacked("KpkSharesReferralMastercopy", uint256(1)));
 
+    /// @notice The documented address (docs/DEPLOYED_ADDRESSES.md). `run()` refuses to deploy anywhere else, so a
+    ///         drifted checkout fails here instead of landing a mastercopy at an undocumented address.
+    ///         `test/ReferralMastercopySync.t.sol` asserts the prediction still matches it.
+    address public constant EXPECTED_REFERRAL_MASTERCOPY = 0x63971c7650a7E8B89f95D90661788519e60eC98C;
+
     function predictReferralMastercopy() public pure returns (address) {
         return _create2Address(SALT_SHARES_REFERRAL_MASTERCOPY, type(KpkSharesReferral).creationCode);
     }
 
     function run() external {
         address mastercopy = predictReferralMastercopy();
+        require(
+            mastercopy == EXPECTED_REFERRAL_MASTERCOPY,
+            "predicted address differs from EXPECTED_REFERRAL_MASTERCOPY - build from a clean clone"
+        );
         console.log("Chain id:                          ", block.chainid);
         console.log("Predicted KpkSharesReferral mastercopy:", mastercopy);
 
