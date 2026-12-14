@@ -84,11 +84,11 @@ Acceptance: docs match the code; no claim that all funds support referrals.
 ## Rollout (outside this repo, in order)
 
 1. Review of the new files against the deployed commit.
-2. Deploy the referral mastercopy on chains with funds to upgrade, from the same fresh clone the documented address was derived in. Read back each chain's runtime codehash and record it in the `docs/DEPLOYED_ADDRESSES.md` section (as the salt-v4 table does), and add a fork assertion of address + codehash in the style of `test/DeployedKitSync.t.sol:46-67`; the in-tree sync test compares two values computed from the same source and cannot catch drift.
+2. Deploy the referral mastercopy on chains with funds to upgrade, from the same fresh clone the documented address was derived in (HyperEVM needs big blocks enabled for the deployer). Read back each chain's runtime codehash and record it in the `docs/DEPLOYED_ADDRESSES.md` section (as the salt-v4 table does), and add a fork assertion of address + codehash in the style of `test/DeployedKitSync.t.sol:46-67`; the in-tree sync test pins a literal against this tree's build and says nothing about what landed on-chain.
 3. Tokenized-fund backend: add `IkpkSharesReferral` to its ABI if it should ingest referrals (it ignores unknown events, so this is not a safety gate).
 4. Per selected fund: inventory admin (Safe or `TimelockController`, delay), fork-test the upgrade on the real proxy, schedule/execute `upgradeToAndCall`.
 5. permissions-sdk: permit the new selector with `requestSubscription`'s constraints. kpk-app: `?ref=` capture (last-touch, 30 days), probe `referralVersion()`, call the new function when supported.
-6. Payout: log query joining `SubscriptionReferral` to `SubscriptionApproval` on `(fund, requestId)`.
+6. Payout: log query joining `SubscriptionReferral` to `SubscriptionApproval` on `(chainId, fund, requestId)`, under the payout rules in `docs/KpkShares.md` § Referral Extension.
 
 ## Order
 

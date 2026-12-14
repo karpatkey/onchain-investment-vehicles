@@ -56,7 +56,7 @@ contract KpkSharesReferral is KpkShares, IkpkSharesReferral {
 }
 ```
 
-- **Self-delegatecall** (the OZ `Multicall` pattern): `address(this)` is the proxy, so the call re-enters the proxy, which delegates to the current implementation in the same storage context with `msg.sender` preserved. `requestSubscription` therefore pulls tokens from, and records as `investor`, the real caller. `Address.functionDelegateCall` bubbles revert data, so errors are identical to the plain call.
+- **Self-delegatecall** (the OZ `Multicall` pattern): `address(this)` is the proxy, so the call re-enters the proxy, which delegates to the current implementation in the same storage context with `msg.sender` preserved. `requestSubscription` therefore pulls tokens from, and records as `investor`, the real caller. A raw `delegatecall` re-throws the inner revert data byte for byte, so errors are identical to the plain call, empty reverts included; OZ `Address.functionDelegateCall` was replaced because it turns an empty revert (e.g. USDT's `transferFrom`) into `FailedCall()`.
 - **Why delegatecall is forced, not a style choice:** `requestSubscription` is `external` and not `virtual`, and the state it writes (`_requests`, `_pendingRequestsCount`, `_approvedAssetsMap`) is `private` (`src/kpkShares.sol:73,88,122`). A subclass can neither call the body internally nor copy it, since a copy cannot reach that storage without redeclaring it.
 - **Why `referralVersion()`, not ERC-165:** `supportsInterface` is not `virtual` (`src/kpkShares.sol:599-606`), so the subclass cannot add an id. `KpkShares` has no fallback, so on an un-upgraded proxy `referralVersion()` reverts; frontends treat a revert as "unsupported".
 - **Event emitted unconditionally**, zero code included: no branch; frontends only call the function when they have a code.
@@ -69,7 +69,7 @@ contract KpkSharesReferral is KpkShares, IkpkSharesReferral {
 | New function name, not an overload or changed signature | A changed signature removes the old selector; an overload forces signature disambiguation in some tooling. |
 | Separate event, not a field on `SubscriptionRequest` | Changing the event is impossible without editing `kpkShares.sol`, and a new field would change topic0 for every indexer. |
 | `bytes32` code | Fixed size, cheap, indexed for log filtering. Short codes encode via viem `stringToHex(code, { size: 32 })`. Code → payee mapping stays off-chain. |
-| No storage | The event is the record; `(fund, requestId)` joins it to `SubscriptionApproval` / `Denial` / `Cancellation` / `RequestExpired`, so only approved subscriptions pay. |
+| No storage | The event is the record; `(chainId, fund, requestId)` joins it to `SubscriptionApproval` / `Denial` / `Cancellation` / `RequestExpired`, so only approved subscriptions pay. Payout rules the contract cannot enforce (fund allowlist, net rather than gross volume, canonical codes, finality) are in `docs/KpkShares.md` § Referral Extension. |
 | No on-chain code validation | The code is user-supplied either way; self-referral and unknown codes are filtered at payout. |
 | Salt-v5 re-rollout with an edited `kpkShares.sol` (rejected) | Gives every new fund referrals and a proper ERC-165 id, at the cost of redeploying the factory, orchestrator and mastercopy kit on every chain. |
 | Separate `ReferralRegistry` contract (rejected) | No upgrade, but EOAs need a second tx, so the code is not in the subscription tx. |
@@ -97,11 +97,11 @@ contract KpkSharesReferral is KpkShares, IkpkSharesReferral {
 
 ## Risks and checks
 
-- **Contract size.** Deployed `KpkShares` runtime is ~22.7 KB of the 24,576-byte EIP-170 limit (`via_ir`, `optimizer_runs = 2000`; estimate from broadcast data, not measured here). The subclass adds a dispatch entry, an ABI decode/encode, `Address` and an event. Measure with `forge build --sizes` before writing tests. If it does not fit: first replace `Address.functionDelegateCall` with inline assembly revert bubbling; then, with user sign-off, compile `KpkSharesReferral` alone under lower `optimizer_runs` (Foundry `additional_compiler_profiles` + `compilation_restrictions`), checked to leave the live-kit sync tests green.
+- **Contract size.** Deployed `KpkShares` runtime is 22,681 B of the 24,576-byte EIP-170 limit (`via_ir`, `optimizer_runs = 2000`). The subclass adds a dispatch entry, an ABI encode/decode, inline revert bubbling and an event; measure with `forge build --sizes`. If a future change does not fit: with user sign-off, compile `KpkSharesReferral` alone under lower `optimizer_runs` (Foundry `additional_compiler_profiles` + `compilation_restrictions`), checked to leave the live-kit sync tests green.
 - **OZ annotations.** `KpkSharesReferral` carries `unsafe-allow-reachable delegatecall` and `unsafe-allow missing-initializer` for OZ upgrade tooling; validated once with `validateUpgrade` against `kpkShares.sol:KpkShares` after `forge clean`, not run in CI.
 - **Test filter.** `foundry.toml:27` sets `no_match_test = "upgrade"` (regex, likely case-sensitive). Name new tests with capital `Upgrade` and confirm with `forge test --list` that they run.
 - **Audit.** The Oct 2025 reports predate code edited through Jan 2026. Review the new files against the deployed commit (`main@fe62dd4` per `docs/DEPLOYED_ADDRESSES.md`); the diff is two new contracts and touches no audited source.
-- **Tokenized-fund backend.** It reads fund logs with viem `strict: true` and no event filter (`backend/src/worker/events-watcher.ts:69-90`, `backend/src/worker/index.ts:71,86`). viem's `parseEventLogs` drops logs whose topic0 is not in the ABI regardless of `strict` (per review against viem 2.37.3; not read here), so upgraded funds do not break it; it ignores `SubscriptionReferral` until its ABI includes it. Whether earlier referral events backfill depends on the worker's checkpoint.
+- **Tokenized-fund backend.** It reads fund logs with viem `strict: true` and no event filter (`backend/src/worker/events-watcher.ts:69-90`, `backend/src/worker/index.ts:71,86`), over an HTTP transport (`backend/src/chains.ts:62-65`), so both catch-up (`getContractEvents`) and the tail (`watchContractEvent`, polling) decode through viem's log parser, which drops logs whose topic0 is not in the ABI regardless of `strict` (per review against viem 2.37.3; viem not read here). Upgraded funds therefore do not break it; it ignores `SubscriptionReferral` until its ABI includes it. A switch to a WebSocket transport would change this: viem's subscription path delivers unknown logs with no `eventName`. Whether earlier referral events backfill depends on the worker's checkpoint.
 
 ## Rollout order
 
@@ -109,9 +109,9 @@ contract KpkSharesReferral is KpkShares, IkpkSharesReferral {
 2. Review of the new files.
 3. Referral mastercopy deployed on chains with funds to upgrade, from the fresh clone the documented address was derived in; per-chain runtime codehash recorded and asserted by a fork test.
 4. Backend ABI regenerated (from `KpkSharesReferral`) before or alongside the first upgrade if it should ingest referrals.
-5. Selected funds upgraded; fork-test each against its real proxy first.
+5. Selected funds upgraded; fork-test each against its real proxy first. Schedule a timelock upgrade only after the mastercopy exists and its codehash is read back; if the expected address changes after scheduling, cancel the old operation, since the executor role is open and anyone could deploy the superseded bytecode and execute it.
 6. permissions-sdk: permit `requestSubscriptionWithReferral` with `requestSubscription`'s constraints for Safes that deposit through Roles. kpk-app: capture `?ref=<code>`, probe `referralVersion()`, call the new function when supported and a code is stored, else `requestSubscription`; show the code before signing.
-7. Payout: log query joining `SubscriptionReferral` to `SubscriptionApproval` on `(fund, requestId)`.
+7. Payout: log query joining `SubscriptionReferral` to `SubscriptionApproval` on `(chainId, fund, requestId)`, under the payout rules in `docs/KpkShares.md` § Referral Extension.
 
 Each step is safe alone; stopping after any leaves everything working.
 
