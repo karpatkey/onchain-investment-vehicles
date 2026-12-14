@@ -32,6 +32,10 @@ contract ReferralUpgradeBatches is Script {
             require(group[i].chainId == group[0].chainId, "all FUNDS must be on one chain");
             require(group[i].timelocked == group[0].timelocked, "all FUNDS must share an admin kind");
             require(group[i].timelocked || group[i].admin == group[0].admin, "Safe-administered FUNDS need one Safe");
+            // A repeated fund repeats its timelock operation; the second schedule reverts and takes the batch with it.
+            for (uint256 j = 0; j < i; j++) {
+                require(group[j].shares != group[i].shares, "duplicate fund in FUNDS");
+            }
         }
 
         vm.createDir(dir, true);
