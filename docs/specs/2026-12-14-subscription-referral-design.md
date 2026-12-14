@@ -101,17 +101,15 @@ contract KpkSharesReferral is KpkShares, IkpkSharesReferral {
 - **OZ annotations.** `KpkSharesReferral` carries `unsafe-allow-reachable delegatecall` and `unsafe-allow missing-initializer` for OZ upgrade tooling; validated once with `validateUpgrade` against `kpkShares.sol:KpkShares` after `forge clean`, not run in CI.
 - **Test filter.** `foundry.toml:27` sets `no_match_test = "upgrade"` (regex, likely case-sensitive). Name new tests with capital `Upgrade` and confirm with `forge test --list` that they run.
 - **Audit.** The Oct 2025 reports predate code edited through Jan 2026. Review the new files against the deployed commit (`main@fe62dd4` per `docs/DEPLOYED_ADDRESSES.md`); the diff is two new contracts and touches no audited source.
-- **Tokenized-fund backend.** It reads fund logs with viem `strict: true` and no event filter (`backend/src/worker/events-watcher.ts:69-90`, `backend/src/worker/index.ts:71,86`), over an HTTP transport (`backend/src/chains.ts:62-65`), so both catch-up (`getContractEvents`) and the tail (`watchContractEvent`, polling) decode through viem's log parser, which drops logs whose topic0 is not in the ABI regardless of `strict` (per review against viem 2.37.3; viem not read here). Upgraded funds therefore do not break it; it ignores `SubscriptionReferral` until its ABI includes it. A switch to a WebSocket transport would change this: viem's subscription path delivers unknown logs with no `eventName`. Whether earlier referral events backfill depends on the worker's checkpoint.
 
 ## Rollout order
 
 1. Contract, tests, deploy script, docs merged.
 2. Review of the new files.
 3. Referral mastercopy deployed on chains with funds to upgrade, from the fresh clone the documented address was derived in; per-chain runtime codehash recorded and asserted by a fork test.
-4. Backend ABI regenerated (from `KpkSharesReferral`) before or alongside the first upgrade if it should ingest referrals.
-5. Selected funds upgraded; fork-test each against its real proxy first. Schedule a timelock upgrade only after the mastercopy exists and its codehash is read back; if the expected address changes after scheduling, cancel the old operation, since the executor role is open and anyone could deploy the superseded bytecode and execute it.
-6. permissions-sdk: permit `requestSubscriptionWithReferral` with `requestSubscription`'s constraints for Safes that deposit through Roles. kpk-app: capture `?ref=<code>`, probe `referralVersion()`, call the new function when supported and a code is stored, else `requestSubscription`; show the code before signing.
-7. Payout: log query joining `SubscriptionReferral` to `SubscriptionApproval` on `(chainId, fund, requestId)`, under the payout rules in `docs/KpkShares.md` § Referral Extension.
+4. Selected funds upgraded; fork-test each against its real proxy first. Schedule a timelock upgrade only after the mastercopy exists and its codehash is read back; if the expected address changes after scheduling, cancel the old operation, since the executor role is open and anyone could deploy the superseded bytecode and execute it.
+5. permissions-sdk: permit `requestSubscriptionWithReferral` with `requestSubscription`'s constraints for Safes that deposit through Roles. kpk-app: capture `?ref=<code>`, probe `referralVersion()`, call the new function when supported and a code is stored, else `requestSubscription`; show the code before signing.
+6. Payout: log query joining `SubscriptionReferral` to `SubscriptionApproval` on `(chainId, fund, requestId)`, under the payout rules in `docs/KpkShares.md` § Referral Extension.
 
 Each step is safe alone; stopping after any leaves everything working.
 
@@ -121,4 +119,4 @@ Each step is safe alone; stopping after any leaves everything working.
 |---|---|---|
 | 1 | Which funds upgrade | Selected funds |
 | 2 | Frontend attribution | Last-touch, 30-day expiry |
-| 3 | Payout data source | Log query (Dune or script) until a backend table is needed |
+| 3 | Payout data source | Log query (Dune or script) |
