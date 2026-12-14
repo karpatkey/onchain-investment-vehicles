@@ -11,7 +11,9 @@ import {IkpkSharesReferral} from "./IkpkSharesReferral.sol";
 ///         layout is exactly `KpkShares`'.
 /// @dev A subclass in its own file, rather than an edit to `kpkShares.sol`, because `kpkShares.sol` is in the import
 ///      graph of the deployed `KpkOivFactory` and `CcipOivDeployer`: any edit to it, comments included, moves their
-///      CREATE2 addresses. Nothing deployed imports this file.
+///      CREATE2 addresses. Nothing deployed imports this file. No initializer of its own, hence the annotation below:
+///      there is no new state, and proxies upgrading to it are already initialized as `KpkShares`.
+/// @custom:oz-upgrades-unsafe-allow missing-initializer
 contract KpkSharesReferral is KpkShares, IkpkSharesReferral {
     /// @inheritdoc IkpkSharesReferral
     /// @dev Delegatecalls `requestSubscription` on `address(this)` (the proxy), the OZ `Multicall` construction:
@@ -19,7 +21,7 @@ contract KpkSharesReferral is KpkShares, IkpkSharesReferral {
     ///      caller, and reverts bubble unchanged. A direct call is impossible: `requestSubscription` is external and
     ///      not virtual, and the state it writes is private to `KpkShares`. Called on the mastercopy itself, the
     ///      inner call reverts on its empty, initializer-disabled storage (no approved assets).
-    /// @custom:oz-upgrades-unsafe-allow delegatecall
+    /// @custom:oz-upgrades-unsafe-allow-reachable delegatecall
     function requestSubscriptionWithReferral(
         uint256 assetsIn,
         uint256 minSharesOut,
