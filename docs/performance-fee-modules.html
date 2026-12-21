@@ -355,7 +355,7 @@
           <tr><td>Fee rate</td><td>all nine</td><td>0 to 20% (<code>performanceFeeRate</code> on <code>KpkShares</code>, in basis points)</td><td>The share of the gain charged. At 0, <code>KpkShares</code> does not call the module at all. A change is charged at the old rate first: <code>setPerformanceFeeRate</code> calls the module with the outgoing rate, but only when a module is set, the outgoing rate is above 0, the asset it names is a fee asset and the new rate differs. See <a href="#periodic">rate changes</a> for the six modules where the old rate can apply longer.</td></tr>
           <tr><td><code>crystallizationPeriod</code></td><td>the last six</td><td>seconds, 0 to 730 days; 0 for every settlement</td><td>The minimum time between charges, rolling from each watermark move. With 0, <code>PeriodicWatermarkFee</code> charges like <code>ExactWatermarkFee</code>, apart from the rate rule.</td></tr>
           <tr><td><code>hurdleBps</code></td><td>the three hurdles</td><td>0 to 10,000 basis points a year (0 to 100%); 0 for no hurdle</td><td>Grows the watermark by simple interest since it last moved. <code>HardHurdleFee</code> with 0 is <code>PeriodicWatermarkFee</code>.</td></tr>
-          <tr><td><code>catchUpBps</code></td><td><code>CatchUpHurdleFee</code></td><td>2,001 to 10,000 (20.01% to 100%), above any fee rate <code>KpkShares</code> accepts</td><td>The share of the gain above the hurdle taken until the fee reaches the fee rate of the whole gain. At or below the fee rate the catch-up would never reach it. At 100% the catch-up ends soonest.</td></tr>
+          <tr><td><code>catchUpBps</code></td><td><code>CatchUpHurdleFee</code></td><td>2,001 to 10,000 (20.01% to 100%), above any fee rate <code>KpkShares</code> accepts</td><td>The share of the gain above the hurdle taken until the fee reaches the fee rate of the whole gain. At or below the fee rate it would stay under the fee rate of the whole gain whenever the hurdle is above the watermark. At 100% the catch-up ends soonest.</td></tr>
           <tr><td><code>benchmark</code></td><td><code>BenchmarkFee</code></td><td>a Chainlink-style feed with code, in the fund's price unit</td><td>Its <code>decimals()</code> are read at deployment; a reading at any other scale defers the fee.</td></tr>
           <tr><td><code>maxStaleness</code></td><td><code>BenchmarkFee</code></td><td>seconds, more than 0</td><td>A reading older than this defers the fee. Set it just above the feed's heartbeat.</td></tr>
           <tr><td><code>maxBenchmarkFallBps</code></td><td><code>BenchmarkFee</code></td><td>0 to 9,999 basis points</td><td>The largest fall below the benchmark level at the last watermark move that a reading is credited with; a lower reading is raised to that <a href="#bench-floor">floor</a>.</td></tr>
@@ -660,13 +660,14 @@ newWatermark = fee == 0 ? sharesPrice : sharesPrice - scaledFee / 10_000;</code>
         the few hours since the previous charge: 10% a year over 6 hours is about 0.007%. The soft and catch-up
         hurdles are cleared by almost any gain over so short a window, so they only bite with a crystallization
         period such as a year. The hard hurdle keeps the hurdle return fee-free within each charge's window, and
-        over a year only with a one-year period. With a 5% hurdle, a 20% fee and no period, a fund charged on a 6%
-        gain one day after its watermark moved, then flat for a year, leaves investors 4.80% up, below the
-        hurdle.</p>
+        over a year only with a period of at least a year. With a 5% hurdle, a 20% fee and no period, a fund
+        charged on a 6% gain one day after its watermark moved, then flat for a year, leaves investors 4.80% up,
+        below the hurdle.</p>
       <p>A hurdle of 0 removes it, so <code>HardHurdleFee</code> becomes <code>PeriodicWatermarkFee</code>. The
         catch-up share must be above 20%, the highest fee rate <code>KpkShares</code> accepts: at or below the fee
-        rate the catch-up would never reach the fee rate of the whole gain. The higher the share, the sooner the
-        catch-up reaches the full rate; the soft hurdle is what an instant catch-up would be.</p>
+        rate the fee would stay under the fee rate of the whole gain whenever the hurdle is above the watermark.
+        The higher the share, the sooner the catch-up reaches the full rate; the soft hurdle is what an instant
+        catch-up would be.</p>
 
       <h3 id="periodic">Crystallization period</h3>
       <p><code>PeriodicWatermarkFee</code> is <code>ExactWatermarkFee</code> that charges at most once per
@@ -839,9 +840,9 @@ newWatermark = fee == 0 ? sharesPrice : sharesPrice - scaledFee / 10_000;</code>
         non-positive or absurdly large answer, a change in the feed's decimals or a stale update defers the fee:
         nothing is charged, and the watermark and its benchmark level stay put, so a seeded fund's fee is deferred
         rather than lost and settlements keep working. A call that seeds or is due and finds the feed unusable
-        emits <code>BenchmarkDeferred(fund)</code>, although nothing changes, so an outage is visible on-chain. A
-        rate raised during the outage does not reach the deferred gain. A fund not yet seeded is seeded at the
-        first usable reading, and gains before it are not charged. The feed address is a constructor argument, so it
+        emits <code>BenchmarkDeferred(fund)</code>, although the watermark and B<sub>0</sub> stay put, so an
+        outage is visible on-chain. A rate raised during the outage does not reach the deferred gain. A fund not
+        yet seeded is seeded at the first usable reading, and gains before it are not charged. The feed address is a constructor argument, so it
         is part of the module's address: a fund whose shares live on several chains cannot use one
         <code>BenchmarkFee</code> address everywhere if the feed address differs per chain.</p>
       <p id="bench-floor">The benchmark level stored when the watermark last moved, B<sub>0</sub>, also sets a
@@ -1054,7 +1055,7 @@ newWatermark = fee == 0 ? sharesPrice : sharesPrice - scaledFee / 10_000;</code>
         receiver holds shares. Choose it only if that discount is intended.</dd>
       <dt><span class="swatch sw-hard"></span>HardHurdleFee</dt>
       <dd>Use when investors should keep a minimum return fee-free. With a shorter period than a year it is kept
-        within each charge's window only; for a yearly minimum, use a one-year period.</dd>
+        within each charge's window only; for a yearly minimum, use a period of at least a year.</dd>
       <dt><span class="swatch sw-soft"></span>SoftHurdleFee, <span class="swatch sw-catch"></span>CatchUpHurdleFee</dt>
       <dd>Use with a crystallization period, typically a year; at every settlement almost any gain clears the
         hurdle. Prefer the catch-up, which avoids the jump in the fee at the hurdle.</dd>

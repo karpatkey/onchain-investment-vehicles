@@ -26,7 +26,7 @@ import {IPerfFeeModule} from "./IPerfFeeModule.sol";
 ///
 ///         The modules trust their caller for the arguments' range: `feePct` is assumed to be at most 10_000
 ///         (KpkShares caps it at 2_000), above which the exact sizing underflows and reverts, and a price above
-///         about 1e73 overflows it. State is per caller, so a bad argument only affects the caller's own fee.
+///         about 1e73 overflows it. State is per caller, so a bad argument only affects the calling fund.
 abstract contract WatermarkFeeBase is IPerfFeeModule {
     /// @notice Reference price per calling fund (keyed by `msg.sender`); 0 means not yet seeded. Which price
     ///         it records, and whether it can move down, depends on the concrete module.

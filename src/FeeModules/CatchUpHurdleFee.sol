@@ -8,8 +8,9 @@ import {HurdleFee} from "./HurdleFee.sol";
 /// @notice Soft hurdle with a catch-up: above the hurdle, the fee takes `catchUpBps` of each further gain
 ///         until it reaches `feePct` of the whole gain above the watermark, and stays at that rate after.
 ///         With `catchUpBps` = 10_000 (full catch-up) the fee is `min(gain above hurdle, feePct * whole gain)`.
-///         `catchUpBps` must be above any fee rate KpkShares accepts: at or below `feePct` the catch-up never
-///         reaches `feePct` of the whole gain, and the fee would stay `catchUpBps` of the gain above the hurdle.
+///         `catchUpBps` must be above any fee rate KpkShares accepts: at or below `feePct`, the `min` below
+///         always picks `catchUpBps` of the gain above the hurdle, which stays under `feePct` of the whole gain
+///         whenever the hurdle is above the watermark.
 /// @dev    The catch-up is measured per charge, from the watermark the previous charge left, not over the
 ///         fund's life as in a private-equity waterfall.
 contract CatchUpHurdleFee is HurdleFee {

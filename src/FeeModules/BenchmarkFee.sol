@@ -87,8 +87,8 @@ contract BenchmarkFee is PeriodicWatermarkFee {
     /// @notice Benchmark level when each fund's watermark was last seeded or moved.
     mapping(address => uint256) public benchmarkAtWatermark;
 
-    /// @notice Emitted when a seeding or due call finds the feed unusable and defers the fee. Unlike the base's
-    ///         events, emitted although nothing changes, so that an outage is visible on-chain.
+    /// @notice Emitted when a seeding or due call finds the feed unusable and defers the fee, although the
+    ///         watermark and B0 stay put, so that an outage is visible on-chain.
     /// @param fund The calling fund (msg.sender).
     event BenchmarkDeferred(address indexed fund);
 
