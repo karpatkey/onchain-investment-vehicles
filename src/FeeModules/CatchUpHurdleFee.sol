@@ -8,21 +8,26 @@ import {HurdleFee} from "./HurdleFee.sol";
 /// @notice Soft hurdle with a catch-up: above the hurdle, the fee takes `catchUpBps` of each further gain
 ///         until it reaches `feePct` of the whole gain above the watermark, and stays at that rate after.
 ///         With `catchUpBps` = 10_000 (full catch-up) the fee is `min(gain above hurdle, feePct * whole gain)`.
+///         `catchUpBps` must be above any fee rate KpkShares accepts: at or below `feePct` the catch-up never
+///         reaches `feePct` of the whole gain, and the fee would stay `catchUpBps` of the gain above the hurdle.
 /// @dev    The catch-up is measured per charge, from the watermark the previous charge left, not over the
 ///         fund's life as in a private-equity waterfall.
 contract CatchUpHurdleFee is HurdleFee {
+    /// @notice Lowest accepted `catchUpBps`: one above KpkShares' `MAX_FEE_RATE` (2_000).
+    uint256 public constant MIN_CATCH_UP_BPS = 2001;
+
     /// @notice Share of the gain above the hurdle taken during the catch-up, in basis points.
     uint256 public immutable catchUpBps;
 
     error InvalidCatchUp();
 
     /// @param hurdleBps_             Annual hurdle rate in basis points.
-    /// @param catchUpBps_            Catch-up share in basis points, 1 to 10_000.
+    /// @param catchUpBps_            Catch-up share in basis points, `MIN_CATCH_UP_BPS` to 10_000.
     /// @param crystallizationPeriod_ Minimum time between two charges, in seconds; 0 for every call.
     constructor(uint256 hurdleBps_, uint256 catchUpBps_, uint256 crystallizationPeriod_)
         HurdleFee(hurdleBps_, crystallizationPeriod_)
     {
-        if (catchUpBps_ == 0 || catchUpBps_ > 10_000) revert InvalidCatchUp();
+        if (catchUpBps_ < MIN_CATCH_UP_BPS || catchUpBps_ > 10_000) revert InvalidCatchUp();
         catchUpBps = catchUpBps_;
     }
 

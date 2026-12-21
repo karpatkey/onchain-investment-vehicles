@@ -41,6 +41,26 @@ import {PeriodicWatermarkFee} from "./PeriodicWatermarkFee.sol";
 ///         Only the ratio of two readings is used, so the feed's decimals do not matter as long as they do not
 ///         change; while the feed's `decimals()` differs from the value read at deployment, every reading is
 ///         unusable and the fee is deferred.
+///
+///         A reading more than `maxBenchmarkFallBps` below B0 is raised to that floor. The feed is trusted, but a
+///         wrong low reading (a clamped `minAnswer`, a misconfigured aggregator) would otherwise drop the threshold
+///         toward 0, charge `feePct` of almost the whole price, and store that reading as B0, so that no fee is due
+///         again until the module is replaced. With the floor, a bad reading's phantom charge is at most `feePct`
+///         of `maxBenchmarkFallBps` of the watermark per share, and B0 is never stored below the floor. A genuine
+///         fall past the floor is credited only down to it, which lowers the fee, and B0 steps down by at most
+///         that much at each watermark move. A floor rather than a band that defers: B0 moves only with the
+///         watermark, which a deferred call never moves, so deferring past a band would defer the fee for good
+///         after a genuine large fall. A high reading needs no cap: it raises the threshold, so it charges nothing
+///         and leaves B0 where it is
+///         (pinned: test/FeeStructures.t.sol::test_benchmark_badLowReadingIsRaisedToTheFloor,
+///         test/FeeStructures.t.sol::test_benchmark_floorRoundsUpAtItsEdge).
+///
+///         Operating notes. `maxStaleness` should sit just above the feed's heartbeat; nothing ties it there.
+///         There is no L2 sequencer-uptime check: on an L2, only `maxStaleness` keeps out a reading left over from
+///         a sequencer outage. The feed and its decimals are immutable, so a deprecated feed or a decimals change
+///         defers the fee for good, and replacing the module re-seeds it, forgiving the gains in between.
+///         KpkShares restarts its 6-hour clock before calling the module, so a deferred settlement still uses up
+///         that window.
 contract BenchmarkFee is PeriodicWatermarkFee {
     /// @notice Gas each feed call may use; a reading makes two calls, `latestRoundData` and then `decimals`. A
     ///         call that needs more makes the reading unusable, so a misbehaving feed costs a settlement at most
@@ -54,6 +74,10 @@ contract BenchmarkFee is PeriodicWatermarkFee {
     /// @notice Oldest acceptable feed update, in seconds.
     uint256 public immutable maxStaleness;
 
+    /// @notice Largest fall below B0, in basis points, that a reading is credited with; a lower reading is raised
+    ///         to B0 * (10_000 - maxBenchmarkFallBps) / 10_000, rounded up.
+    uint256 public immutable maxBenchmarkFallBps;
+
     /// @notice Whether a fee also requires the price to be above the watermark, not only above the benchmark.
     bool public immutable requireAbsoluteGain;
 
@@ -63,24 +87,38 @@ contract BenchmarkFee is PeriodicWatermarkFee {
     /// @notice Benchmark level when each fund's watermark was last seeded or moved.
     mapping(address => uint256) public benchmarkAtWatermark;
 
+    /// @notice Emitted when a seeding or due call finds the feed unusable and defers the fee. Unlike the base's
+    ///         events, emitted although nothing changes, so that an outage is visible on-chain.
+    /// @param fund The calling fund (msg.sender).
+    event BenchmarkDeferred(address indexed fund);
+
+    /// @notice Emitted when a due call's reading is below the floor and is raised to it.
+    /// @param fund    The calling fund (msg.sender).
+    /// @param reading The feed's answer.
+    /// @param floor   The level used instead.
+    event BenchmarkClamped(address indexed fund, uint256 reading, uint256 floor);
+
     error InvalidBenchmark();
 
     /// @param benchmark_             The benchmark feed.
     /// @param maxStaleness_          Oldest acceptable feed update, in seconds; not 0.
+    /// @param maxBenchmarkFallBps_   Largest fall below B0 credited to a reading, in basis points; below 10_000.
     /// @param requireAbsoluteGain_   Whether a fee also requires the price to be above the watermark.
     /// @param crystallizationPeriod_ Minimum time between two charges, in seconds; 0 for every call.
     constructor(
         AggregatorV3Interface benchmark_,
         uint256 maxStaleness_,
+        uint256 maxBenchmarkFallBps_,
         bool requireAbsoluteGain_,
         uint256 crystallizationPeriod_
     ) PeriodicWatermarkFee(crystallizationPeriod_) {
-        if (address(benchmark_).code.length == 0 || maxStaleness_ == 0) {
+        if (address(benchmark_).code.length == 0 || maxStaleness_ == 0 || maxBenchmarkFallBps_ >= 10_000) {
             revert InvalidBenchmark();
         }
         benchmark = benchmark_;
         feedDecimals = benchmark_.decimals();
         maxStaleness = maxStaleness_;
+        maxBenchmarkFallBps = maxBenchmarkFallBps_;
         requireAbsoluteGain = requireAbsoluteGain_;
     }
 
@@ -92,9 +130,18 @@ contract BenchmarkFee is PeriodicWatermarkFee {
         returns (uint256 fee, uint256 newWatermark)
     {
         uint256 level = _benchmarkLevel();
-        if (level == 0) return (0, watermark);
-        // Rounded up, in investors' favour.
-        uint256 threshold = Math.mulDiv(watermark, level, benchmarkAtWatermark[msg.sender], Math.Rounding.Ceil);
+        if (level == 0) {
+            emit BenchmarkDeferred(msg.sender);
+            return (0, watermark);
+        }
+        uint256 b0 = benchmarkAtWatermark[msg.sender];
+        // Both rounded up, in investors' favour.
+        uint256 floor = Math.mulDiv(b0, 10_000 - maxBenchmarkFallBps, 10_000, Math.Rounding.Ceil);
+        if (level < floor) {
+            emit BenchmarkClamped(msg.sender, level, floor);
+            level = floor;
+        }
+        uint256 threshold = Math.mulDiv(watermark, level, b0, Math.Rounding.Ceil);
         if (requireAbsoluteGain && threshold < watermark) threshold = watermark;
         if (sharesPrice <= threshold) return (0, watermark);
         (fee, newWatermark) = _sizeExact(sharesPrice, (sharesPrice - threshold) * feePct, netSupply);
@@ -105,7 +152,10 @@ contract BenchmarkFee is PeriodicWatermarkFee {
     /// @dev Seeding needs a benchmark level to measure from; records it.
     function _canSeed() internal override returns (bool) {
         uint256 level = _benchmarkLevel();
-        if (level == 0) return false;
+        if (level == 0) {
+            emit BenchmarkDeferred(msg.sender);
+            return false;
+        }
         benchmarkAtWatermark[msg.sender] = level;
         return true;
     }

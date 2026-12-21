@@ -10,7 +10,11 @@ import {WatermarkFeeBase} from "./WatermarkFeeBase.sol";
 ///         to within one price unit of rounding once the supply is at least one whole share (pinned for supplies
 ///         from 1e18: test/WatermarkFeeVariants.t.sol::testFuzz_exact_eachShareGivesUpFeePctOfGain). The minted
 ///         shares round down, so on a dust supply, where one share unit is a large part of the fund, investors
-///         can pay noticeably less than `feePct`.
+///         can pay noticeably less than `feePct`. The bound is over the whole supply: KpkShares prices requests
+///         approved in the charging settlement at the pre-fee price, so redeemers there pay none of the fee and
+///         the holders who stay pay it for them, about twice `feePct` per share if half the fund redeems. At
+///         period 0 any settlement that charges and approves redemptions does this; charge in a
+///         `processRequests` call with no requests first, then approve at the post-fee price.
 /// @dev    With price P, watermark W and total supply S, the per-share fee is a = feePct * (P - W) / 10_000.
 ///         Minting f = a * S / (P - a) shares leaves every share worth P - a: each investor share gives up
 ///         `a`, and the receiver's existing shares give up `a` too, so the receiver nets a * netSupply and

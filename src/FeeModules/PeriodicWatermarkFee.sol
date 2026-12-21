@@ -19,21 +19,31 @@ import {ExactWatermarkFee} from "./ExactWatermarkFee.sol";
 ///         calendar dates.
 ///
 ///         A charge uses the lowest rate passed in during the period it ends or the period before. A period begins
-///         when the watermark moves, and the call that moves it counts with the rate it passes; every later call
-///         counts too, including one that changes nothing and one skipped as a repeat. Only a watermark move
-///         restarts the record, never a price. The previous period counts because a call's price can lag the fund:
-///         KpkShares passes the last settled price on a rate change, and an operator strikes a settlement's price
-///         before it executes. A gain that a moving call's price does not yet show was made under the rates of the
-///         period that call ends, and is charged in the next one. So, for any lag shorter than a period, a raise
-///         does not reach a gain made while a lower rate was passed in, and a cut sent mid-period applies to the
-///         period it lands in and the next one. A raise applies from the second period that begins after it: sent
-///         mid-period, right after a charge, or by a rate-change call that charges nothing, the next two charges use
-///         the old rate; sent by a rate-change call that charges a due period, that call's charge and the next two
-///         do, because the call passes the outgoing rate and begins the next period before the raise takes effect.
-///         A period lasts until the watermark next moves, so a cut keeps applying while the watermark stands.
+///         when the watermark moves, charged or not, and the call that moves it counts with the rate it passes;
+///         every later call counts too, including one that changes nothing and one skipped as a repeat. Only a
+///         watermark move restarts the record, never a price. The previous period counts because a call's price
+///         can lag the fund: KpkShares passes the last settled price on a rate change, and an operator strikes a
+///         settlement's price before it executes. A gain that a moving call's price does not yet show was made
+///         under the rates of the period that call ends, and is charged in the next one. So, for any lag shorter
+///         than a period, a raise does not reach a gain made while a lower rate was passed in, and a cut sent
+///         mid-period applies to the period it lands in and the next one. A raise applies from the second period
+///         that begins after it: sent mid-period, right after a charge, or by a rate-change call that charges
+///         nothing, the next two periods use the old rate; sent by a rate-change call that charges a due period,
+///         that call's charge and the next two periods do, because the call passes the outgoing rate and begins the
+///         next period before the raise takes effect. Such a call charges only the gain its stale price shows; the
+///         rest waits for the period it begins to run. Periods are counted in watermark moves, not charges: a move
+///         without a charge (a fee that rounds to 0, no investor shares, `NoWatermarkFee`'s reset) ends one too. A
+///         period lasts until the watermark next moves, so a cut keeps applying while the watermark stands.
 ///         KpkShares passes the outgoing rate only if that rate is above 0 and the asset given to
 ///         `setPerformanceFeeRate` is a fee asset; otherwise the module is not called and the outgoing rate is not
-///         recorded. This holds at any period, 0 included (pinned: test/WatermarkFeeVariants.t.sol::test_periodic_rateRaisedMidPeriod_chargesTheOldRate,
+///         recorded.
+///
+///         The rule holds at any period, 0 included, but "a lag shorter than a period" is then short too. At period
+///         0 a period is only the time between two watermark moves, and those can be minutes apart: a settlement
+///         inside KpkShares' 6-hour window still records its price, and `setPerformanceFeeRate`, which has no such
+///         gate, then charges it. A price lagging the fund by more than two moves carries gains made before a
+///         raise into a charge at the raised rate. Where the rate may rise, use a period longer than any price lag
+///         (pinned: test/WatermarkFeeVariants.t.sol::test_periodic_rateRaisedMidPeriod_chargesTheOldRate,
 ///         test/WatermarkFeeVariants.t.sol::test_periodic_raiseRightAfterACharge_chargesTheOldRate,
 ///         test/WatermarkFeeVariants.t.sol::test_periodic_raiseWithAStaleSettledPrice_chargesTheOldRate,
 ///         test/WatermarkFeeVariants.t.sol::test_periodic_twoRateChangesBeforeASettlement_chargeTheLowerRate,
@@ -46,6 +56,10 @@ import {ExactWatermarkFee} from "./ExactWatermarkFee.sol";
 ///         test/FeeStructures.t.sol::test_periodic_seedRecordsItsRate,
 ///         test/FeeStructures.t.sol::test_periodic_zeroPeriodRaiseWaitsTwoCharges).
 contract PeriodicWatermarkFee is ExactWatermarkFee {
+    /// @notice Longest accepted `crystallizationPeriod`. Anything longer is almost certainly a unit mistake (a
+    ///         period in milliseconds, say), which would silently stop the fee.
+    uint256 public constant MAX_CRYSTALLIZATION_PERIOD = 730 days;
+
     /// @notice Minimum time between two charges for the same fund, in seconds.
     uint256 public immutable crystallizationPeriod;
 
@@ -60,8 +74,12 @@ contract PeriodicWatermarkFee is ExactWatermarkFee {
     ///         seed's rate.
     mapping(address => uint256) public previousPeriodRate;
 
-    /// @param crystallizationPeriod_ Minimum time between two charges, in seconds; 0 for every call.
+    error InvalidPeriod();
+
+    /// @param crystallizationPeriod_ Minimum time between two charges, in seconds; 0 for every call, at most
+    ///                               `MAX_CRYSTALLIZATION_PERIOD`.
     constructor(uint256 crystallizationPeriod_) {
+        if (crystallizationPeriod_ > MAX_CRYSTALLIZATION_PERIOD) revert InvalidPeriod();
         crystallizationPeriod = crystallizationPeriod_;
     }
 

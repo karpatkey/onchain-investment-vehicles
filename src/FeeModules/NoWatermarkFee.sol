@@ -10,7 +10,8 @@ import {PeriodicWatermarkFee} from "./PeriodicWatermarkFee.sol";
 /// @dev    Investors pay again on recovering their own losses: a fall from 1.00 to 0.90 followed by a return
 ///         to 1.00 is charged on the 0.10, which a watermark module would not charge. With a period of 0
 ///         every up-move between settlements is charged and every down-move forgiven, so a fund that ends
-///         flat after swinging still pays. Not a standard investor-protective structure; kept for comparison.
+///         flat after swinging still pays. The swings are the operator's settlement prices, which the fee trusts
+///         fully: noise in them is charged as gain. Not a standard investor-protective structure; kept for comparison.
 contract NoWatermarkFee is PeriodicWatermarkFee {
     /// @param crystallizationPeriod_ Minimum time between two charges, in seconds; 0 for every call.
     constructor(uint256 crystallizationPeriod_) PeriodicWatermarkFee(crystallizationPeriod_) {}

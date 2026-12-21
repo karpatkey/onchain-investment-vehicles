@@ -9,36 +9,13 @@ import {
 import {WatermarkFeeBase} from "src/FeeModules/WatermarkFeeBase.sol";
 import {ExactWatermarkFee} from "src/FeeModules/ExactWatermarkFee.sol";
 import {PeriodicWatermarkFee} from "src/FeeModules/PeriodicWatermarkFee.sol";
+import {HurdleFee} from "src/FeeModules/HurdleFee.sol";
 import {HardHurdleFee} from "src/FeeModules/HardHurdleFee.sol";
 import {SoftHurdleFee} from "src/FeeModules/SoftHurdleFee.sol";
 import {CatchUpHurdleFee} from "src/FeeModules/CatchUpHurdleFee.sol";
 import {NoWatermarkFee} from "src/FeeModules/NoWatermarkFee.sol";
 import {BenchmarkFee} from "src/FeeModules/BenchmarkFee.sol";
-
-contract MockFeed {
-    int256 public answer;
-    uint256 public updatedAt;
-    bool public down;
-    uint8 public decimals = 8;
-
-    function set(int256 answer_, uint256 updatedAt_) external {
-        answer = answer_;
-        updatedAt = updatedAt_;
-    }
-
-    function setDown(bool down_) external {
-        down = down_;
-    }
-
-    function setDecimals(uint8 decimals_) external {
-        decimals = decimals_;
-    }
-
-    function latestRoundData() external view returns (uint80, int256, uint256, uint256, uint80) {
-        require(!down, "feed down");
-        return (1, answer, updatedAt, updatedAt, 1);
-    }
-}
+import {MockFeed} from "test/mocks/MockFeed.sol";
 
 /// Answers `latestRoundData` with one word instead of five, which a `try`/`catch` cannot absorb.
 contract ShortReplyFeed {
@@ -106,6 +83,7 @@ contract FeeStructuresTest is Test {
     uint256 constant S = 1000e18;
     uint256 constant RATE = 2000; // 20%
     uint256 constant HURDLE = 1000; // 10% a year
+    uint256 constant FALL = 9000; // benchmark floor at 10% of B0, below every reading the tests do not mean to clamp
     address fund = makeAddr("fund");
 
     function setUp() public {
@@ -146,6 +124,16 @@ contract FeeStructuresTest is Test {
         _assertUntouched(m, _call(m, 0), 1e8); // a seeded reference does not fall to the 'unseeded' 0
     }
 
+    function test_zeroPrice_afterAChargeKeepsTheReference() public {
+        NoWatermarkFee m = new NoWatermarkFee(0);
+        _call(m, 1e8);
+        _assertCharged(m, 1.2e8, 0.04e8, _call(m, 1.2e8));
+        vm.recordLogs();
+        _assertUntouched(m, _call(m, 0), 1.16e8); // not a fall to 0, which would reset the reference
+        assertEq(vm.getRecordedLogs().length, 0, "nothing emitted at price 0");
+        _assertCharged(m, 1.3e8, 0.028e8, _call(m, 1.3e8)); // 20% of 1.30 - 1.16, the old reference
+    }
+
     function test_repeatOfTheLastChargedPriceIsSkipped() public {
         ExactWatermarkFee m = new ExactWatermarkFee();
         _call(m, 1e8);
@@ -173,6 +161,40 @@ contract FeeStructuresTest is Test {
         _assertCharged(m, 1.25e8, 0.01e8, _call(m, 1.25e8)); // 20% of 1.25 - 1.20
     }
 
+    function test_hardHurdle_shortPeriodDoesNotKeepTheYearlyHurdle() public {
+        HardHurdleFee m = new HardHurdleFee(500, 0); // 5% a year, period 0
+        _call(m, 1e8);
+        skip(1 days);
+        // The hurdle a day in: 1e8 * 5% / 365 = 13698.6, rounded up, so 1.00013699. The fee is 20% of
+        // 1.06 - 1.00013699 = 0.011972602 per share; the watermark drops by that, floored, to 1.0480274.
+        uint256 fee = _call(m, 1.06e8);
+        assertEq(fee, 11423939892075226071, "fee shares: 11972602000 * S / (1.06e12 - 11972602000)");
+        assertEq(m.highWatermark(fund), 1.0480274e8, "watermark at the post-fee price");
+        uint256 investorsPrice = 1.06e8 * S / (S + fee); // NAV unchanged, over the supply the fee grew
+        assertEq(investorsPrice, 1.04802739e8, "investors' price after the fee");
+
+        skip(365 days); // flat for a year: the hurdle is now 1.0480274 * 1.05 = 1.10042877
+        _assertUntouched(m, _call(m, investorsPrice), 1.0480274e8);
+        assertLt(investorsPrice, 1.05e8, "a year on, investors are 4.80% up, below the 5% hurdle");
+    }
+
+    // ── Hurdle bounds and rounding ─────────────────────────────────────────────────────────────────
+
+    function test_hurdle_roundsUpInInvestorsFavour() public {
+        HardHurdleFee m = new HardHurdleFee(HURDLE, 0);
+        _call(m, 1e8);
+        skip(1 days);
+        // 1e8 * 10% / 365 = 27397.26, rounded up: the hurdle is 1.00027398.
+        _assertUntouched(m, _call(m, 1.00027398e8), 1e8);
+        assertGt(_call(m, 1.00027399e8), 0, "one unit above the hurdle is charged");
+    }
+
+    function test_hurdle_rejectsAHurdleAboveOneHundredPercent() public {
+        vm.expectRevert(HurdleFee.InvalidHurdle.selector);
+        new HardHurdleFee(10_001, 0);
+        assertEq(new HardHurdleFee(10_000, 0).hurdleBps(), 10_000);
+    }
+
     // ── Soft hurdle ─────────────────────────────────────────────────────────────────────────────────
 
     function test_softHurdle_chargesTheWholeGainOnceCleared() public {
@@ -181,6 +203,18 @@ contract FeeStructuresTest is Test {
         skip(365 days);
         _assertUntouched(m, _call(m, 1.09e8), 1e8);
         _assertCharged(m, 1.12e8, 0.024e8, _call(m, 1.12e8)); // 20% of 1.12 - 1.00, not of 1.12 - 1.10
+    }
+
+    function test_softHurdle_priceAtTheHurdleChargesNothing() public {
+        SoftHurdleFee m = new SoftHurdleFee(HURDLE, 0);
+        _call(m, 1e8);
+        skip(365 days);
+        _assertUntouched(m, _call(m, 1.1e8), 1e8); // exactly at the hurdle
+        // One unit above it, 20% of the whole 0.10000001 gain: 0.020000002 per share.
+        assertEq(
+            _call(m, 1.1e8 + 1), 18518520233196146420, "fee shares: 20000002000 * S / (1100000010000 - 20000002000)"
+        );
+        assertEq(m.highWatermark(fund), 1.08e8 + 1, "watermark at 1.10000001 - 0.02");
     }
 
     // ── Catch-up ────────────────────────────────────────────────────────────────────────────────────
@@ -202,11 +236,14 @@ contract FeeStructuresTest is Test {
         _assertCharged(m, 1.2e8, 0.04e8, _call(m, 1.2e8));
     }
 
-    function test_catchUp_rejectsAShareOutsideOneToTenThousand() public {
+    function test_catchUp_rejectsAShareOutsideMinCatchUpToTenThousand() public {
         vm.expectRevert(CatchUpHurdleFee.InvalidCatchUp.selector);
         new CatchUpHurdleFee(HURDLE, 0, 0);
         vm.expectRevert(CatchUpHurdleFee.InvalidCatchUp.selector);
+        new CatchUpHurdleFee(HURDLE, 2000, 0); // KpkShares' MAX_FEE_RATE: the catch-up would never reach it
+        vm.expectRevert(CatchUpHurdleFee.InvalidCatchUp.selector);
         new CatchUpHurdleFee(HURDLE, 10_001, 0);
+        assertEq(new CatchUpHurdleFee(HURDLE, 2001, 0).catchUpBps(), 2001);
     }
 
     function test_catchUp_partialShareTakesThatShareOfTheExcess() public {
@@ -228,6 +265,12 @@ contract FeeStructuresTest is Test {
         _assertCharged(m, 1.2e8, 0.04e8, _call(m, 1.2e8));
         skip(1 days);
         _assertUntouched(m, _call(m, 1.3e8), 1.16e8); // next period has only just started
+    }
+
+    function test_periodic_rejectsAPeriodAboveTwoYears() public {
+        vm.expectRevert(PeriodicWatermarkFee.InvalidPeriod.selector);
+        new PeriodicWatermarkFee(730 days + 1);
+        assertEq(new PeriodicWatermarkFee(730 days).crystallizationPeriod(), 730 days);
     }
 
     function test_periodic_cutThenRaiseChargesTheLowestRate() public {
@@ -356,7 +399,7 @@ contract FeeStructuresTest is Test {
     function _benchmark(bool requireAbsoluteGain) internal returns (BenchmarkFee m, MockFeed feed) {
         feed = new MockFeed();
         feed.set(2000e8, vm.getBlockTimestamp());
-        m = new BenchmarkFee(AggregatorV3Interface(address(feed)), 1 days, requireAbsoluteGain, 0);
+        m = new BenchmarkFee(AggregatorV3Interface(address(feed)), 1 days, FALL, requireAbsoluteGain, 0);
         _call(m, 1e8);
     }
 
@@ -398,7 +441,9 @@ contract FeeStructuresTest is Test {
         MockFeed feed = new MockFeed();
         feed.set(2000e8, vm.getBlockTimestamp());
         skip(2 days);
-        BenchmarkFee m = new BenchmarkFee(AggregatorV3Interface(address(feed)), 1 days, false, 0);
+        BenchmarkFee m = new BenchmarkFee(AggregatorV3Interface(address(feed)), 1 days, FALL, false, 0);
+        vm.expectEmit(address(m));
+        emit BenchmarkFee.BenchmarkDeferred(fund);
         assertEq(_call(m, 1e8), 0);
         assertEq(m.highWatermark(fund), 0, "stale feed: not seeded");
 
@@ -407,6 +452,8 @@ contract FeeStructuresTest is Test {
         assertEq(m.highWatermark(fund), 1e8, "fresh feed: seeded");
 
         feed.set(2000e8, vm.getBlockTimestamp() - 2 days);
+        vm.expectEmit(address(m));
+        emit BenchmarkFee.BenchmarkDeferred(fund);
         _assertUntouched(m, _call(m, 1.5e8), 1e8);
         feed.set(0, vm.getBlockTimestamp());
         _assertUntouched(m, _call(m, 1.5e8), 1e8);
@@ -418,9 +465,82 @@ contract FeeStructuresTest is Test {
         _assertCharged(m, 1.5e8, 0.1e8, _call(m, 1.5e8)); // the deferred gain is still charged
     }
 
+    function test_benchmark_readingExactlyMaxStalenessOldIsUsable() public {
+        (BenchmarkFee m, MockFeed feed) = _benchmark(false);
+        skip(2 days);
+        feed.set(2000e8, vm.getBlockTimestamp() - 1 days - 1);
+        vm.expectEmit(address(m));
+        emit BenchmarkFee.BenchmarkDeferred(fund);
+        _assertUntouched(m, _call(m, 1.5e8), 1e8); // a second older than maxStaleness: deferred
+        feed.set(2000e8, vm.getBlockTimestamp() - 1 days);
+        _assertCharged(m, 1.5e8, 0.1e8, _call(m, 1.5e8)); // exactly maxStaleness old: usable
+    }
+
+    function test_benchmark_answerUpToInt128MaxIsUsable() public {
+        MockFeed feed = new MockFeed();
+        BenchmarkFee m = new BenchmarkFee(AggregatorV3Interface(address(feed)), 1 days, FALL, false, 0);
+        feed.set(int256(type(int128).max) + 1, vm.getBlockTimestamp());
+        vm.expectEmit(address(m));
+        emit BenchmarkFee.BenchmarkDeferred(fund);
+        assertEq(_call(m, 1e8), 0);
+        assertEq(m.highWatermark(fund), 0, "above type(int128).max: not seeded");
+
+        feed.set(type(int128).max, vm.getBlockTimestamp());
+        _call(m, 1e8);
+        assertEq(m.benchmarkAtWatermark(fund), uint256(uint128(type(int128).max)), "type(int128).max: seeded");
+        _assertCharged(m, 1.5e8, 0.1e8, _call(m, 1.5e8)); // watermark * level still fits in 256 bits
+    }
+
+    function test_benchmark_thresholdRoundsUp() public {
+        (BenchmarkFee m, MockFeed feed) = _benchmark(false);
+        feed.set(2000e8 + 1, vm.getBlockTimestamp()); // threshold 1e8 * (2000e8 + 1) / 2000e8, rounded up to 1e8 + 1
+        _assertUntouched(m, _call(m, 1e8 + 1), 1e8);
+        assertGt(_call(m, 1e8 + 2), 0, "one unit above the threshold is charged");
+    }
+
+    function test_benchmark_badLowReadingIsRaisedToTheFloor() public {
+        MockFeed feed = new MockFeed();
+        feed.set(2000e8, vm.getBlockTimestamp());
+        // A floor at 80% of B0: 1600e8.
+        BenchmarkFee m = new BenchmarkFee(AggregatorV3Interface(address(feed)), 1 days, 2000, false, 0);
+        _call(m, 1e8);
+
+        feed.set(1, vm.getBlockTimestamp()); // a bad reading, with the fund flat at its watermark
+        vm.expectEmit(address(m));
+        emit BenchmarkFee.BenchmarkClamped(fund, 1, 1600e8);
+        // Threshold 1e8 * 1600 / 2000 = 0.80; 20% of 1.00 - 0.80 is the most a bad reading charges: 20% of 20%.
+        _assertCharged(m, 1e8, 0.04e8, _call(m, 1e8));
+        assertEq(m.benchmarkAtWatermark(fund), 1600e8, "B0 stored at the floor, not at the reading");
+
+        feed.set(2000e8, vm.getBlockTimestamp()); // the feed recovers to its true level
+        _assertUntouched(m, _call(m, 1.2e8), 0.96e8); // threshold 0.96 * 2000 / 1600 = 1.20
+        _assertCharged(m, 1.25e8, 0.01e8, _call(m, 1.25e8)); // the fee resumes: 20% of 1.25 - 1.20
+    }
+
+    function test_benchmark_floorRoundsUpAtItsEdge() public {
+        MockFeed feed = new MockFeed();
+        feed.set(2000e8 + 1, vm.getBlockTimestamp());
+        // A floor at 80% of B0: (2000e8 + 1) * 0.8 = 1600e8 + 0.8, rounded up to 1600e8 + 1. The threshold
+        // at that level is 1e8 * (1600e8 + 1) / (2000e8 + 1), rounded up to 0.8e8 + 1.
+        BenchmarkFee m = new BenchmarkFee(AggregatorV3Interface(address(feed)), 1 days, 2000, false, 0);
+        _call(m, 1e8);
+
+        feed.set(1600e8 + 1, vm.getBlockTimestamp());
+        vm.recordLogs();
+        _assertUntouched(m, _call(m, 0.8e8 + 1), 1e8);
+        assertEq(vm.getRecordedLogs().length, 0, "a reading at the floor is not clamped");
+
+        feed.set(1600e8, vm.getBlockTimestamp());
+        vm.expectEmit(address(m));
+        emit BenchmarkFee.BenchmarkClamped(fund, 1600e8, 1600e8 + 1);
+        _assertUntouched(m, _call(m, 0.8e8 + 1), 1e8); // raised to the floor, so the threshold is still 0.8e8 + 1
+        _assertCharged(m, 0.85e8 + 1, 0.01e8, _call(m, 0.85e8 + 1)); // 20% of 0.85e8 + 1 - (0.8e8 + 1)
+        assertEq(m.benchmarkAtWatermark(fund), 1600e8 + 1, "B0 stored at the rounded-up floor");
+    }
+
     function test_benchmark_negativeOrFutureAnswerDefers() public {
         MockFeed feed = new MockFeed();
-        BenchmarkFee m = new BenchmarkFee(AggregatorV3Interface(address(feed)), 1 days, false, 0);
+        BenchmarkFee m = new BenchmarkFee(AggregatorV3Interface(address(feed)), 1 days, FALL, false, 0);
         feed.set(-1, vm.getBlockTimestamp());
         assertEq(_call(m, 1e8), 0);
         assertEq(m.highWatermark(fund), 0, "negative answer: not seeded");
@@ -447,11 +567,18 @@ contract FeeStructuresTest is Test {
     function test_benchmark_rejectsCodelessFeedOrZeroStaleness() public {
         AggregatorV3Interface feed = AggregatorV3Interface(address(new MockFeed()));
         vm.expectRevert(BenchmarkFee.InvalidBenchmark.selector);
-        new BenchmarkFee(AggregatorV3Interface(address(0)), 1 days, false, 0);
+        new BenchmarkFee(AggregatorV3Interface(address(0)), 1 days, FALL, false, 0);
         vm.expectRevert(BenchmarkFee.InvalidBenchmark.selector);
-        new BenchmarkFee(AggregatorV3Interface(makeAddr("noCode")), 1 days, false, 0);
+        new BenchmarkFee(AggregatorV3Interface(makeAddr("noCode")), 1 days, FALL, false, 0);
         vm.expectRevert(BenchmarkFee.InvalidBenchmark.selector);
-        new BenchmarkFee(feed, 0, false, 0);
+        new BenchmarkFee(feed, 0, FALL, false, 0);
+    }
+
+    function test_benchmark_rejectsAFallOfTheWholeBenchmark() public {
+        AggregatorV3Interface feed = AggregatorV3Interface(address(new MockFeed()));
+        vm.expectRevert(BenchmarkFee.InvalidBenchmark.selector);
+        new BenchmarkFee(feed, 1 days, 10_000, false, 0);
+        assertEq(new BenchmarkFee(feed, 1 days, 9_999, false, 0).maxBenchmarkFallBps(), 9_999);
     }
 
     function test_benchmark_fourWordReplyDefers() public {
@@ -516,7 +643,7 @@ contract FeeStructuresTest is Test {
     function test_benchmark_lowerRateHoldsWhileOutperformanceIsOwedBelowTheWatermark() public {
         MockFeed feed = new MockFeed();
         feed.set(2000e8, vm.getBlockTimestamp());
-        BenchmarkFee m = new BenchmarkFee(AggregatorV3Interface(address(feed)), 1 days, false, 90 days);
+        BenchmarkFee m = new BenchmarkFee(AggregatorV3Interface(address(feed)), 1 days, FALL, false, 90 days);
         _call(m, 1e8);
         skip(10 days);
         _callAt(m, 0.9e8, 100); // benchmark -20%, fund -10%: outperformance owed at a price below the watermark
@@ -540,7 +667,7 @@ contract FeeStructuresTest is Test {
     function test_benchmark_absurdAnswerDefers() public {
         MockFeed feed = new MockFeed();
         feed.set(4000, vm.getBlockTimestamp()); // a low-scale index level
-        BenchmarkFee m = new BenchmarkFee(AggregatorV3Interface(address(feed)), 1 days, false, 0);
+        BenchmarkFee m = new BenchmarkFee(AggregatorV3Interface(address(feed)), 1 days, FALL, false, 0);
         _call(m, 1e8);
         feed.set(type(int256).max, vm.getBlockTimestamp()); // watermark * level / 4000 would not fit in 256 bits
         _assertUntouched(m, _call(m, 1.5e8), 1e8);

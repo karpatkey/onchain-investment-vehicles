@@ -4,8 +4,9 @@ pragma solidity ^0.8.0;
 import {HurdleFee} from "./HurdleFee.sol";
 
 /// @title HardHurdleFee
-/// @notice Hard hurdle: the fee is `feePct` of the gain above the hurdle only. Investors keep the hurdle
-///         return fee-free whatever the fund earns.
+/// @notice Hard hurdle: the fee is `feePct` of the gain above the hurdle only. Within each charge's window,
+///         investors keep the hurdle return fee-free whatever the fund earns; over a year, only with a period of a
+///         year (see `HurdleFee`).
 contract HardHurdleFee is HurdleFee {
     /// @param hurdleBps_             Annual hurdle rate in basis points.
     /// @param crystallizationPeriod_ Minimum time between two charges, in seconds; 0 for every call.

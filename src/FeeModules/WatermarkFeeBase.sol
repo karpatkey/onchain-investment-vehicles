@@ -17,6 +17,16 @@ import {IPerfFeeModule} from "./IPerfFeeModule.sol";
 ///         the fund is below its entry price at that moment, the recovery back up to entry is charged.
 ///
 ///         `timeElapsed` does not enter the fee math; it is only re-emitted.
+///
+///         A fund that uses a module needs exactly one fee asset (`isFeeModuleAsset`). KpkShares feeds every fee
+///         asset's price to the same watermark, and `setPerformanceFeeRate` resends the last settled price of
+///         whichever asset it is given. With a second fee asset, that price can be one struck before the last
+///         charge's fee was minted; the repeat-price skip below catches only the charged price itself, so a
+///         module with a post-fee watermark charges the fee's own dilution again.
+///
+///         The modules trust their caller for the arguments' range: `feePct` is assumed to be at most 10_000
+///         (KpkShares caps it at 2_000), above which the exact sizing underflows and reverts, and a price above
+///         about 1e73 overflows it. State is per caller, so a bad argument only affects the caller's own fee.
 abstract contract WatermarkFeeBase is IPerfFeeModule {
     /// @notice Reference price per calling fund (keyed by `msg.sender`); 0 means not yet seeded. Which price
     ///         it records, and whether it can move down, depends on the concrete module.
@@ -60,7 +70,8 @@ abstract contract WatermarkFeeBase is IPerfFeeModule {
             // dilution, so an exact repeat of the last charged price is skipped while that charge's watermark stands
             // (pinned: test/WatermarkFeeVariants.t.sol::test_rateChangeAfterACharge_mintsNothing). A genuine settlement
             // at that exact price is skipped too: deferred where the watermark only rises, but forgiven if
-            // `NoWatermarkFee` resets or `BenchmarkFee`'s benchmark recovers before the next charge.
+            // `NoWatermarkFee` resets or `BenchmarkFee`'s benchmark recovers before the next charge. The resend is the
+            // charged price only if the rate change names the fee asset that charged; hence the one-fee-asset rule.
             if (sharesPrice == 0 || sharesPrice == lastChargedPrice[msg.sender]) return 0;
             (fee, newWatermark) = _crystallize(sharesPrice, watermark, rate, netSupply);
             if (fee == 0 && newWatermark == watermark) return 0;
