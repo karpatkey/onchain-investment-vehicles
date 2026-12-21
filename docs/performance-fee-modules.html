@@ -595,8 +595,8 @@ newWatermark = fee == 0 ? sharesPrice : sharesPrice - scaledFee / 10_000;</code>
         by 10,000) below \(B_0\):</p>
       \[ B = \max\big(B_{\text{feed}},\ \lceil B_0\,(1 - m) \rceil\big), \qquad
          T_B = \left\lceil W\,\frac{B}{B_0} \right\rceil, \qquad a = r\,(P - T_B) \quad \text{if } P > T_B \]
-      <p>With <code>requireAbsoluteGain</code> the threshold is \(\max(T_B, W)\). \(B_0\) becomes \(B\), after the
-        floor, whenever the watermark moves.</p>
+      <p>With <code>requireAbsoluteGain</code> the threshold is \(\max(T_B, W)\). Whenever the watermark moves,
+        \(B_0\) becomes the reading \(B_{\text{feed}}\), not the floored \(B\).</p>
       <p><span class="swatch sw-nowm"></span><strong>NoWatermarkFee</strong> charges like Exact above the
         reference, and moves the reference down to the price after a fall:</p>
       \[ a = r\,(P - W) \quad \text{if } P > W, \qquad W' = P \quad \text{if } P < W \]
@@ -846,21 +846,24 @@ newWatermark = fee == 0 ? sharesPrice : sharesPrice - scaledFee / 10_000;</code>
         is part of the module's address: a fund whose shares live on several chains cannot use one
         <code>BenchmarkFee</code> address everywhere if the feed address differs per chain.</p>
       <p id="bench-floor">The benchmark level stored when the watermark last moved, B<sub>0</sub>, also sets a
-        floor. A reading more than <code>maxBenchmarkFallBps</code> below B<sub>0</sub> is raised to
-        B<sub>0</sub> × (1 − <code>maxBenchmarkFallBps</code> ÷ 10,000), rounded up, and the call emits
-        <code>BenchmarkClamped(fund, reading, floor)</code>. With a 30% limit and B<sub>0</sub> at 2,000, a reading
-        of 1,000 is taken as 1,400. Only a due call is clamped; the seed records the reading as it is. The feed is
-        trusted, but a wrong low reading, from a clamped <code>minAnswer</code> or a misconfigured aggregator, would
-        otherwise drop the threshold toward 0, charge the fee rate of almost the whole price, and store that
-        reading as B<sub>0</sub>, so that no fee would be due again until the module is replaced. With the floor, a
-        bad reading's phantom charge is at most the fee rate times <code>maxBenchmarkFallBps</code> of the
-        watermark per share, and B<sub>0</sub> is never stored below the floor. A genuine fall past the floor is
-        credited only down to it, which lowers the fee, and B<sub>0</sub> steps down by at most that much at each
-        watermark move.</p>
-      <p>The limit is a floor rather than a band that defers because B<sub>0</sub> moves only with the watermark,
-        which a deferred call never moves: deferring every reading outside a band would defer the fee for good after
-        a genuine large fall. A high reading needs no cap: it raises the threshold, so it charges nothing and leaves
-        B<sub>0</sub> where it is.</p>
+        floor for the threshold. A reading more than <code>maxBenchmarkFallBps</code> below B<sub>0</sub> is raised
+        to B<sub>0</sub> × (1 − <code>maxBenchmarkFallBps</code> ÷ 10,000), rounded up, and the call emits
+        <code>BenchmarkClamped(fund, reading, floor)</code>, so the threshold never falls below that fraction of the
+        watermark. With a 30% limit and B<sub>0</sub> at 2,000, a reading of 1,000 is taken as 1,400. Only a due
+        call is clamped; the seed records the reading as it is. The feed is trusted, but a wrong low reading, from a
+        clamped <code>minAnswer</code> or a misconfigured aggregator, would otherwise drop the threshold toward 0 and
+        charge the fee rate of almost the whole price.</p>
+      <p>When the watermark moves, B<sub>0</sub> takes the reading itself, not the floor, so the next call measures
+        from the reading. A reading that stays wrong therefore charges no second phantom gain, and a genuine fall
+        past the floor is credited only down to it; the rest is forgiven. Once a wrong low reading is
+        B<sub>0</sub>, the true level looks like a rise, so the fee stops until the fund beats it or the module is
+        replaced, in investors' favour. The limit is a floor rather than a band that defers because B<sub>0</sub>
+        moves only with the watermark, which a deferred call never moves: deferring every reading outside a band
+        would defer the fee for good after a genuine large fall.</p>
+      <p>Nothing bounds a high reading or the seed. A high reading raises the threshold; if the price still clears
+        it, the call charges and stores it as B<sub>0</sub>, and the return to the true level can charge once more,
+        against the floored threshold. A wrong high seed charges once, when the true level returns; a wrong low
+        seed stops the fee as above. Check <code>benchmarkAtWatermark</code> after the seed.</p>
       <p>The feed is read when the call executes, while the fund price can be older: the operator strikes it when
         preparing the settlement, and a rate change re-sends the last settled price. If the benchmark moved in
         between, the outperformance is mismeasured in either direction by about the fee rate times that move. Settle
@@ -1069,7 +1072,8 @@ newWatermark = fee == 0 ? sharesPrice : sharesPrice - scaledFee / 10_000;</code>
       <dd>Use when the mandate is to beat a market. Set <code>requireAbsoluteGain</code> unless charging in a
         year when investors lost money is intended. Needs a feed at the same address on every chain the
         shares live on, a <code>maxStaleness</code> just above its heartbeat, and a
-        <code>maxBenchmarkFallBps</code> above any fall the benchmark is expected to make between charges.</dd>
+        <code>maxBenchmarkFallBps</code> above any fall the benchmark is expected to make since the last charge,
+        which can be many periods back while the fund trails it.</dd>
       <dt><span class="swatch sw-nowm"></span>NoWatermarkFee</dt>
       <dd>For comparison only: investors pay again for recovering their own losses.</dd>
       <dt>Every module</dt>
@@ -1492,19 +1496,18 @@ newWatermark = fee == 0 ? sharesPrice : sharesPrice - scaledFee / 10_000;</code>
   function dueCharge(id, st, P, W, r, elapsed, level, o) {
     if (id === 'bench') {
       if (level === 0n) return { fee: 0n, wm: W, thr: null, note: 'feed unusable: fee deferred (BenchmarkDeferred)' };
-      // BenchmarkFee's floor: a reading more than `fall` below B0 is raised to it (BenchmarkClamped).
+      // BenchmarkFee's floor: for the threshold, a reading more than `fall` below B0 is raised to it (BenchmarkClamped).
       const floor = mulDiv(st.B0, BPS - o.fall, BPS, true);
       const clamp = level < floor
         ? `benchmark reading ${fmt(p8(level), 2)} raised to the floor ${fmt(p8(floor), 2)}` : '';
-      if (clamp) level = floor;
-      const relative = mulDiv(W, level, st.B0, true);
+      const relative = mulDiv(W, clamp ? floor : level, st.B0, true);
       const T = o.abs && relative < W ? W : relative;
       if (P <= T) {
         const why = P <= relative ? 'no outperformance: nothing charged' : 'beat the benchmark, but below the watermark itself';
-        return { fee: 0n, wm: W, thr: T, note: clamp ? `${clamp}; ${why}` : why };
+        return { fee: 0n, wm: W, thr: T, note: why, clamp };
       }
       const res = sizeExact(st.S, P, (P - T) * r);
-      if (res.fee !== 0n || res.wm !== W) st.B0 = level;
+      if (res.fee !== 0n || res.wm !== W) st.B0 = level; // the reading, not the floor
       return { ...res, thr: T, clamp };
     }
     if (id === 'periodic' || id === 'nowm') {
@@ -1541,12 +1544,12 @@ newWatermark = fee == 0 ? sharesPrice : sharesPrice - scaledFee / 10_000;</code>
       res = elapsed >= o.period ? dueCharge(id, st, P, W, r, elapsed, level, o)
         : { fee: 0n, wm: W, thr: null, note: `period running: day ${elapsed / DAY} of ${o.period / DAY}` };
     }
+    if (!res.note) res.note = res.fee !== 0n ? 'charged' : 'fee rounds to 0 shares: watermark moves';
+    if (res.clamp) res.note = `${res.clamp}; ${res.note}`;
     if (res.fee === 0n && res.wm === W) return res;
     st.W = res.wm;
     st.last = res.fee !== 0n ? P : 0n;
     if (family) st.setAt = t;
-    if (!res.note) res.note = res.fee !== 0n ? 'charged' : 'fee rounds to 0 shares: watermark moves';
-    if (res.clamp) res.note = `${res.clamp}; ${res.note}`;
     return res;
   }
 

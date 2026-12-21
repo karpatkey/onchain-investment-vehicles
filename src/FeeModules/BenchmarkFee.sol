@@ -42,18 +42,27 @@ import {PeriodicWatermarkFee} from "./PeriodicWatermarkFee.sol";
 ///         change; while the feed's `decimals()` differs from the value read at deployment, every reading is
 ///         unusable and the fee is deferred.
 ///
-///         A reading more than `maxBenchmarkFallBps` below B0 is raised to that floor. The feed is trusted, but a
-///         wrong low reading (a clamped `minAnswer`, a misconfigured aggregator) would otherwise drop the threshold
-///         toward 0, charge `feePct` of almost the whole price, and store that reading as B0, so that no fee is due
-///         again until the module is replaced. With the floor, a bad reading's phantom charge is at most `feePct`
-///         of `maxBenchmarkFallBps` of the watermark per share, and B0 is never stored below the floor. A genuine
-///         fall past the floor is credited only down to it, which lowers the fee, and B0 steps down by at most
-///         that much at each watermark move. A floor rather than a band that defers: B0 moves only with the
-///         watermark, which a deferred call never moves, so deferring past a band would defer the fee for good
-///         after a genuine large fall. A high reading needs no cap: it raises the threshold, so it charges nothing
-///         and leaves B0 where it is
+///         A reading more than `maxBenchmarkFallBps` below B0 is raised to that floor for the threshold, so the
+///         threshold never falls below `(10_000 - maxBenchmarkFallBps) / 10_000` of the watermark. The feed is
+///         trusted, but a wrong low reading (a clamped `minAnswer`, a misconfigured aggregator) would otherwise
+///         drop the threshold toward 0 and charge `feePct` of almost the whole price. When the watermark moves, B0
+///         takes the reading itself, not the floor, so the next call measures from the reading: a reading that
+///         stays wrong charges no second phantom gain, and a genuine fall past the floor is credited only down to
+///         it, the rest forgiven. Once a wrong low reading is B0, the true level looks like a rise, so the fee
+///         stops until the fund beats it or the module is replaced, in investors' favour. A floor rather than a
+///         band that defers: B0 moves only with the watermark, which a deferred call never moves, so deferring
+///         past a band would defer the fee for good after a genuine large fall.
+///
+///         Nothing bounds a high reading or the seed. A high reading raises the threshold; if the price still
+///         clears it, the call charges and stores it as B0, and the return to the true level can charge once more,
+///         against a threshold the floor bounds as above. The seed stores its reading as B0 as it is: a wrong high
+///         seed charges once, when the true level returns, and a wrong low seed stops the fee as above. Check
+///         `benchmarkAtWatermark` after the seed
 ///         (pinned: test/FeeStructures.t.sol::test_benchmark_badLowReadingIsRaisedToTheFloor,
-///         test/FeeStructures.t.sol::test_benchmark_floorRoundsUpAtItsEdge).
+///         test/FeeStructures.t.sol::test_benchmark_floorRoundsUpAtItsEdge,
+///         test/FeeStructures.t.sol::test_benchmark_genuineFallPastTheFloorIsCreditedOnce,
+///         test/FeeStructures.t.sol::test_benchmark_badHighSeedChargesOnce,
+///         test/FeeStructures.t.sol::test_benchmark_highReadingStoredByAChargeChargesOnceMore).
 ///
 ///         Operating notes. `maxStaleness` should sit just above the feed's heartbeat; nothing ties it there.
 ///         There is no L2 sequencer-uptime check: on an L2, only `maxStaleness` keeps out a reading left over from
@@ -74,8 +83,8 @@ contract BenchmarkFee is PeriodicWatermarkFee {
     /// @notice Oldest acceptable feed update, in seconds.
     uint256 public immutable maxStaleness;
 
-    /// @notice Largest fall below B0, in basis points, that a reading is credited with; a lower reading is raised
-    ///         to B0 * (10_000 - maxBenchmarkFallBps) / 10_000, rounded up.
+    /// @notice Largest fall below B0, in basis points, that a reading is credited with; for the threshold, a lower
+    ///         reading is raised to B0 * (10_000 - maxBenchmarkFallBps) / 10_000, rounded up.
     uint256 public immutable maxBenchmarkFallBps;
 
     /// @notice Whether a fee also requires the price to be above the watermark, not only above the benchmark.
@@ -92,7 +101,7 @@ contract BenchmarkFee is PeriodicWatermarkFee {
     /// @param fund The calling fund (msg.sender).
     event BenchmarkDeferred(address indexed fund);
 
-    /// @notice Emitted when a due call's reading is below the floor and is raised to it.
+    /// @notice Emitted when a due call's reading is below the floor and the threshold uses the floor instead.
     /// @param fund    The calling fund (msg.sender).
     /// @param reading The feed's answer.
     /// @param floor   The level used instead.
@@ -129,24 +138,26 @@ contract BenchmarkFee is PeriodicWatermarkFee {
         override
         returns (uint256 fee, uint256 newWatermark)
     {
-        uint256 level = _benchmarkLevel();
-        if (level == 0) {
+        uint256 reading = _benchmarkLevel();
+        if (reading == 0) {
             emit BenchmarkDeferred(msg.sender);
             return (0, watermark);
         }
         uint256 b0 = benchmarkAtWatermark[msg.sender];
         // Both rounded up, in investors' favour.
         uint256 floor = Math.mulDiv(b0, 10_000 - maxBenchmarkFallBps, 10_000, Math.Rounding.Ceil);
-        if (level < floor) {
-            emit BenchmarkClamped(msg.sender, level, floor);
+        uint256 level = reading;
+        if (reading < floor) {
+            emit BenchmarkClamped(msg.sender, reading, floor);
             level = floor;
         }
         uint256 threshold = Math.mulDiv(watermark, level, b0, Math.Rounding.Ceil);
         if (requireAbsoluteGain && threshold < watermark) threshold = watermark;
         if (sharesPrice <= threshold) return (0, watermark);
         (fee, newWatermark) = _sizeExact(sharesPrice, (sharesPrice - threshold) * feePct, netSupply);
-        // Mirrors the base's no-op test, so B0 moves exactly when the base stores the new watermark.
-        if (fee != 0 || newWatermark != watermark) benchmarkAtWatermark[msg.sender] = level;
+        // Mirrors the base's no-op test, so B0 moves exactly when the base stores the new watermark. B0 takes the
+        // reading, not the floor: a floored B0 would clamp the same reading again at the next call and charge again.
+        if (fee != 0 || newWatermark != watermark) benchmarkAtWatermark[msg.sender] = reading;
     }
 
     /// @dev Seeding needs a benchmark level to measure from; records it.

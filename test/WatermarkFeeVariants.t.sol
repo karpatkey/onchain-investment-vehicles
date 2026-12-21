@@ -271,16 +271,9 @@ contract WatermarkFeeVariantsTest is kpkSharesTestBase {
         assertEq(module.highWatermark(fund), 1.2e8, "nothing minted, so the price is the post-fee price");
     }
 
-    function test_postFee_watermarkRoundsUp() public {
-        PostFeeWatermarkFee module = new PostFeeWatermarkFee();
-        vm.mockCall(fund, abi.encodeWithSelector(IERC20.totalSupply.selector), abi.encode(uint256(1000e18)));
-        vm.startPrank(fund);
-        module.calculatePerformanceFee(1e8, 0, RATE, 1000e18);
-        // Profit 1000e18 * 0.2 / 1.2 = 166666666666666666666 shares, floored; 20% of it, floored.
-        assertEq(module.calculatePerformanceFee(1.2e8, 0, RATE, 1000e18), 33333333333333333333, "fee shares");
-        vm.stopPrank();
-        // 1.2e8 * 1000e18 / (1000e18 + 33333333333333333333) = 116129032.26, rounded up.
-        assertEq(module.highWatermark(fund), 116129033, "post-fee watermark");
+    /// `CatchUpHurdleFee.MIN_CATCH_UP_BPS` is a copy of KpkShares' `MAX_FEE_RATE` plus one; this keeps them in step.
+    function test_catchUp_minimumTracksKpkSharesMaxFeeRate() public {
+        assertEq(new CatchUpHurdleFee(0, 10_000, 0).MIN_CATCH_UP_BPS(), kpkSharesContract.MAX_FEE_RATE() + 1);
     }
 
     // ── Post-fee watermark: a rise from the post-fee price is charged ──────────────────────────────
