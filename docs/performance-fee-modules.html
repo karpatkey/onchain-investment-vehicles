@@ -244,10 +244,15 @@
       module last charged at while that charge's watermark stands. <code>setPerformanceFeeRate</code> sends that
       price back, the price before that settlement's fee, and a module whose watermark sits at the post-fee price
       would otherwise charge it again. A genuine settlement at exactly that price is skipped too, which defers its
-      fee, or forgives it if a <code>NoWatermarkFee</code> reset or a benchmark recovery comes first. For the six
-      modules with the <a href="#periodic">lowest-rate rule</a>, a skipped call still counts the rate it passes.
-      The <code>timeElapsed</code> argument is passed through to an event; the hurdle and period modules keep
-      their own clock.</p>
+      fee, or forgives it if a <code>NoWatermarkFee</code> reset or a benchmark recovery comes first. The skip
+      works only with one fee asset, so a fund that uses a module needs exactly one asset flagged
+      <code>isFeeModuleAsset</code>. <code>KpkShares</code> feeds every fee asset's price to the same watermark, and
+      <code>setPerformanceFeeRate</code> resends the last settled price of whichever asset it is given. With a
+      second fee asset, that price can be one struck before the last charge's fee was minted, which is not the
+      charged price, so a module whose watermark sits at the post-fee price charges the fee's own dilution again.
+      For the six modules with the <a href="#periodic">lowest-rate rule</a>, a skipped call still counts the rate it
+      passes. The <code>timeElapsed</code> argument is passed through to an event; the hurdle and period modules
+      keep their own clock.</p>
     <p>Nothing here moves money directly. The module returns a number of shares, and
       <code>KpkShares</code> mints them to the fee receiver. Minting dilutes every holder, which is how the
       fee is paid, and it is why the share price drops after a charge.</p>
@@ -328,7 +333,7 @@
           <tr><td><span class="swatch sw-hard"></span><a href="#hurdles">HardHurdleFee</a></td><td>the watermark grown by a yearly hurdle</td><td>the fee rate of the gain above the hurdle only</td><td>once per period</td><td>hurdle, period</td></tr>
           <tr><td><span class="swatch sw-soft"></span><a href="#hurdles">SoftHurdleFee</a></td><td>the hurdle</td><td>the fee rate of the whole gain</td><td>once per period</td><td>hurdle, period</td></tr>
           <tr><td><span class="swatch sw-catch"></span><a href="#hurdles">CatchUpHurdleFee</a></td><td>the hurdle</td><td>a catch-up share of the gain above the hurdle, up to the fee rate of the whole gain</td><td>once per period</td><td>hurdle, catch-up share, period</td></tr>
-          <tr><td><span class="swatch sw-bench"></span><a href="#benchmark">BenchmarkFee</a></td><td>the watermark carried at a benchmark's return, and optionally the watermark itself</td><td>the fee rate of the outperformance</td><td>once per period</td><td>feed, staleness limit, absolute-gain switch, period</td></tr>
+          <tr><td><span class="swatch sw-bench"></span><a href="#benchmark">BenchmarkFee</a></td><td>the watermark carried at a benchmark's return, and optionally the watermark itself</td><td>the fee rate of the outperformance</td><td>once per period</td><td>feed, staleness limit, largest credited fall, absolute-gain switch, period</td></tr>
           <tr><td><span class="swatch sw-nowm"></span><a href="#no-watermark">NoWatermarkFee</a></td><td>the previous reference price, which drops after a fall</td><td>the fee rate of any gain, including the recovery of a loss</td><td>once per period</td><td>period</td></tr>
         </tbody>
       </table>
@@ -347,12 +352,13 @@
       <table class="settings">
         <thead><tr><th>Setting</th><th>Modules</th><th>Values</th><th>Effect</th></tr></thead>
         <tbody>
-          <tr><td>Fee rate</td><td>all nine</td><td>0 to 20% (<code>performanceFeeRate</code> on <code>KpkShares</code>, in basis points)</td><td>The share of the gain charged. At 0, <code>KpkShares</code> does not call the module at all. A change is charged at the old rate first; see <a href="#periodic">rate changes</a> for the six modules where that can wait.</td></tr>
-          <tr><td><code>crystallizationPeriod</code></td><td>the last six</td><td>seconds; 0 for every settlement</td><td>The minimum time between charges, rolling from each watermark move. With 0, <code>PeriodicWatermarkFee</code> charges like <code>ExactWatermarkFee</code>, apart from the rate rule.</td></tr>
-          <tr><td><code>hurdleBps</code></td><td>the three hurdles</td><td>basis points a year; 0 for no hurdle</td><td>Grows the watermark by simple interest since it last moved. <code>HardHurdleFee</code> with 0 is <code>PeriodicWatermarkFee</code>.</td></tr>
-          <tr><td><code>catchUpBps</code></td><td><code>CatchUpHurdleFee</code></td><td>1 to 10,000 (0.01% to 100%)</td><td>The share of the gain above the hurdle taken until the fee reaches the fee rate of the whole gain. Equal to the fee rate, it charges exactly as <code>HardHurdleFee</code>; below it, less. At 100% the catch-up ends soonest.</td></tr>
+          <tr><td>Fee rate</td><td>all nine</td><td>0 to 20% (<code>performanceFeeRate</code> on <code>KpkShares</code>, in basis points)</td><td>The share of the gain charged. At 0, <code>KpkShares</code> does not call the module at all. A change is charged at the old rate first: <code>setPerformanceFeeRate</code> calls the module with the outgoing rate, but only when a module is set, the outgoing rate is above 0, the asset it names is a fee asset and the new rate differs. See <a href="#periodic">rate changes</a> for the six modules where the old rate can apply longer.</td></tr>
+          <tr><td><code>crystallizationPeriod</code></td><td>the last six</td><td>seconds, 0 to 730 days; 0 for every settlement</td><td>The minimum time between charges, rolling from each watermark move. With 0, <code>PeriodicWatermarkFee</code> charges like <code>ExactWatermarkFee</code>, apart from the rate rule.</td></tr>
+          <tr><td><code>hurdleBps</code></td><td>the three hurdles</td><td>0 to 10,000 basis points a year (0 to 100%); 0 for no hurdle</td><td>Grows the watermark by simple interest since it last moved. <code>HardHurdleFee</code> with 0 is <code>PeriodicWatermarkFee</code>.</td></tr>
+          <tr><td><code>catchUpBps</code></td><td><code>CatchUpHurdleFee</code></td><td>2,001 to 10,000 (20.01% to 100%), above any fee rate <code>KpkShares</code> accepts</td><td>The share of the gain above the hurdle taken until the fee reaches the fee rate of the whole gain. At or below the fee rate the catch-up would never reach it. At 100% the catch-up ends soonest.</td></tr>
           <tr><td><code>benchmark</code></td><td><code>BenchmarkFee</code></td><td>a Chainlink-style feed with code, in the fund's price unit</td><td>Its <code>decimals()</code> are read at deployment; a reading at any other scale defers the fee.</td></tr>
-          <tr><td><code>maxStaleness</code></td><td><code>BenchmarkFee</code></td><td>seconds, more than 0</td><td>A reading older than this defers the fee.</td></tr>
+          <tr><td><code>maxStaleness</code></td><td><code>BenchmarkFee</code></td><td>seconds, more than 0</td><td>A reading older than this defers the fee. Set it just above the feed's heartbeat.</td></tr>
+          <tr><td><code>maxBenchmarkFallBps</code></td><td><code>BenchmarkFee</code></td><td>0 to 9,999 basis points</td><td>The largest fall below the benchmark level at the last watermark move that a reading is credited with; a lower reading is raised to that <a href="#bench-floor">floor</a>.</td></tr>
           <tr><td><code>requireAbsoluteGain</code></td><td><code>BenchmarkFee</code></td><td>true or false</td><td>True also requires the price to be above the watermark itself, so no fee is charged in a period when investors lost money.</td></tr>
         </tbody>
       </table>
@@ -580,14 +586,17 @@ newWatermark = fee == 0 ? sharesPrice : sharesPrice - scaledFee / 10_000;</code>
            a_{\text{soft}} &= r\,(P - W) \\
            a_{\text{catch-up}} &= \min\big(c\,(P - H),\; r\,(P - W)\big)
          \end{aligned} \]
-      <p>For \(c > r\) the catch-up reaches the full rate at</p>
+      <p>The constructor requires \(c\) above 20%, the highest rate <code>KpkShares</code> accepts, so \(c > r\) and
+        the catch-up reaches the full rate at</p>
       \[ P^{*} = \frac{c\,H - r\,W}{c - r} \]
-      <p>and for \(c = r\) it is the hard hurdle. <span class="swatch sw-bench"></span><strong>BenchmarkFee</strong>
-        carries the watermark at the benchmark's return, from level \(B_0\) when the watermark last moved to \(B\)
-        now:</p>
-      \[ T_B = \left\lceil W\,\frac{B}{B_0} \right\rceil, \qquad a = r\,(P - T_B) \quad \text{if } P > T_B \]
-      <p>With <code>requireAbsoluteGain</code> the threshold is \(\max(T_B, W)\). \(B_0\) becomes \(B\) whenever the
-        watermark moves.</p>
+      <p><span class="swatch sw-bench"></span><strong>BenchmarkFee</strong> carries the watermark at the benchmark's
+        return, from level \(B_0\) when the watermark last moved to \(B\) now. \(B\) is the feed's reading
+        \(B_{\text{feed}}\), raised to a floor if it fell more than \(m\) (<code>maxBenchmarkFallBps</code> divided
+        by 10,000) below \(B_0\):</p>
+      \[ B = \max\big(B_{\text{feed}},\ \lceil B_0\,(1 - m) \rceil\big), \qquad
+         T_B = \left\lceil W\,\frac{B}{B_0} \right\rceil, \qquad a = r\,(P - T_B) \quad \text{if } P > T_B \]
+      <p>With <code>requireAbsoluteGain</code> the threshold is \(\max(T_B, W)\). \(B_0\) becomes \(B\), after the
+        floor, whenever the watermark moves.</p>
       <p><span class="swatch sw-nowm"></span><strong>NoWatermarkFee</strong> charges like Exact above the
         reference, and moves the reference down to the price after a fall:</p>
       \[ a = r\,(P - W) \quad \text{if } P > W, \qquad W' = P \quad \text{if } P < W \]
@@ -638,8 +647,8 @@ newWatermark = fee == 0 ? sharesPrice : sharesPrice - scaledFee / 10_000;</code>
     </div>
     <div class="prose">
       <p><span class="swatch sw-hard"></span><strong>HardHurdleFee</strong> charges 20% of the gain above the
-        hurdle only: at $1.20 that is 20% of $0.10, $0.02 a share. Investors keep the hurdle return whatever the
-        fund earns.</p>
+        hurdle only: at $1.20 that is 20% of $0.10, $0.02 a share. Within each charge's window, investors keep the
+        hurdle return whatever the fund earns.</p>
       <p><span class="swatch sw-soft"></span><strong>SoftHurdleFee</strong> charges nothing up to $1.10 and then
         20% of the whole gain from $1.00. The fee jumps at the hurdle: at $1.0975 investors keep the whole
         $0.0975, at $1.1025 they keep $0.082 after a $0.0205 fee.</p>
@@ -648,14 +657,16 @@ newWatermark = fee == 0 ? sharesPrice : sharesPrice - scaledFee / 10_000;</code>
         of the whole gain at $1.125, and charges the full rate from there. At $1.12 it charges $0.02, where soft
         charges $0.024 and hard $0.004.</p>
       <p>With no period, a fund that keeps rising is charged at every settlement, so each hurdle is measured over
-        the few hours since the previous charge: 10% a year over 6 hours is about 0.007%. The hard hurdle still
-        leaves investors the hurdle return over time, but the soft and catch-up hurdles are cleared by almost
-        any gain over so short a window, so they only bite with a crystallization period such as a year.</p>
-      <p>The two hurdle settings span the space between the modules: a hurdle of 0 removes it, so
-        <code>HardHurdleFee</code> becomes <code>PeriodicWatermarkFee</code>, and a catch-up share equal to the fee
-        rate makes <code>CatchUpHurdleFee</code> charge exactly as <code>HardHurdleFee</code>. Above the fee rate, the
-        higher the share, the sooner the catch-up reaches the full rate; the soft hurdle is what an instant catch-up
-        would be.</p>
+        the few hours since the previous charge: 10% a year over 6 hours is about 0.007%. The soft and catch-up
+        hurdles are cleared by almost any gain over so short a window, so they only bite with a crystallization
+        period such as a year. The hard hurdle keeps the hurdle return fee-free within each charge's window, and
+        over a year only with a one-year period. With a 5% hurdle, a 20% fee and no period, a fund charged on a 6%
+        gain one day after its watermark moved, then flat for a year, leaves investors 4.80% up, below the
+        hurdle.</p>
+      <p>A hurdle of 0 removes it, so <code>HardHurdleFee</code> becomes <code>PeriodicWatermarkFee</code>. The
+        catch-up share must be above 20%, the highest fee rate <code>KpkShares</code> accepts: at or below the fee
+        rate the catch-up would never reach the fee rate of the whole gain. The higher the share, the sooner the
+        catch-up reaches the full rate; the soft hurdle is what an instant catch-up would be.</p>
 
       <h3 id="periodic">Crystallization period</h3>
       <p><code>PeriodicWatermarkFee</code> is <code>ExactWatermarkFee</code> that charges at most once per
@@ -669,21 +680,31 @@ newWatermark = fee == 0 ? sharesPrice : sharesPrice - scaledFee / 10_000;</code>
         during that period or the one before, whatever their period. A period begins when the watermark moves, and
         the call that moves it counts with the rate it passes. Every later call counts too, including the rate-change
         call and settlements that change nothing or are skipped as a repeat. Only a watermark move restarts the
-        record, never a price. The previous period counts because a call's price can lag the fund: the rate-change
-        call passes the last settled price, and the operator strikes a settlement's price before it executes. A gain
-        the moving call's price does not yet show was made under the previous period's rates and is charged in the
-        next one, so as long as the lag is shorter than a period, a raise never reaches a gain made while a lower
-        rate was passed in. A cut keeps applying while the watermark stands; <code>NoWatermarkFee</code>'s reset on a
-        fall moves it, and so does a relative <code>BenchmarkFee</code> charge below it. The rate-change call passes
-        the outgoing rate only if that rate is above 0 and the asset it is given is a fee asset; otherwise the module
-        is not called and the outgoing rate is not recorded, so give it a fee asset.</p>
+        record, never a price. Periods are counted in watermark moves, not charges: a move without a charge (a fee
+        that rounds to 0 shares, no investor shares, <code>NoWatermarkFee</code>'s reset on a fall) ends one too.
+        The previous period counts because a call's price can lag the fund: the rate-change call passes the last
+        settled price, and the operator strikes a settlement's price before it executes. A gain the moving call's
+        price does not yet show was made under the previous period's rates and is charged in the next one, so as
+        long as the lag is shorter than a period, a raise never reaches a gain made while a lower rate was passed in.
+        For the same reason, a rate-change call that charges a due period charges only the gain its stale price
+        shows; the rest waits for the period that call begins to run. A cut keeps applying while the watermark
+        stands; <code>NoWatermarkFee</code>'s reset on a fall moves it, and so does a relative
+        <code>BenchmarkFee</code> charge below it. The rate-change call passes the outgoing rate only if that rate
+        is above 0 and the asset it is given is a fee asset; otherwise the module is not called and the outgoing
+        rate is not recorded, so give it a fee asset.</p>
+      <p>The rule holds at any period, 0 included, but with a period of 0 “a lag shorter than a period” is short.
+        A period is then only the time between two watermark moves, and those can be minutes apart: a settlement
+        inside <code>KpkShares</code>' 6-hour window still records its price without calling the module, and
+        <code>setPerformanceFeeRate</code>, which has no such gate, then charges it. A price lagging the fund by
+        more than two moves carries gains made before a raise into a charge at the raised rate. Where the rate may
+        rise, use a period longer than any price lag.</p>
     </div>
     <div class="scroll">
       <table class="rates">
         <thead><tr><th>The admin, with a one-year period</th><th>Charged at the old rate</th><th>The new rate applies from</th></tr></thead>
         <tbody>
           <tr><td>raises the rate mid-period, or right after a charge</td><td>the current period and the next</td><td>the period after next</td></tr>
-          <tr><td>raises it after a period has run, and the rate-change call charges that period</td><td>that period, charged by the rate-change call, and the two after it</td><td>the third period after it: that call begins the next period under the old rate</td></tr>
+          <tr><td>raises it after a period has run, and the rate-change call charges that period</td><td>that period, charged by the rate-change call on the gain its stale price shows, and the two after it</td><td>the third period after it: that call begins the next period under the old rate</td></tr>
           <tr><td>raises it after a period has run, and the rate-change call charges nothing (its stale price is at or below the watermark)</td><td>that period and the next</td><td>the period after next</td></tr>
           <tr><td>cuts the rate mid-period</td><td>nothing</td><td>at once: the current period and the next are charged at most the new rate</td></tr>
           <tr><td>cuts it after a period has run, and the rate-change call charges that period</td><td>that period, charged by the rate-change call</td><td>the next period</td></tr>
@@ -694,10 +715,11 @@ newWatermark = fee == 0 ? sharesPrice : sharesPrice - scaledFee / 10_000;</code>
     <div class="prose">
       <p class="note">So send a raise mid-period, well before the period is due: it then applies from the period
         after next. A raise sent once a period has run waits one period more if the rate-change call charges the due
-        period, because that call begins the next period under the outgoing rate. With no period the same rule
-        holds, each charge ending one period and beginning the next. Each row is tested in
-        <code>test/FeeStructures.t.sol</code> or <code>test/WatermarkFeeVariants.t.sol</code>, some at a shorter
-        period; the length does not change the rule.</p>
+        period, because that call begins the next period under the outgoing rate. A period here runs from one
+        watermark move to the next, so a move without a charge counts as one. With no period the same rule holds,
+        each watermark move ending one period and beginning the next, but those periods can be minutes long. Each
+        row is tested in <code>test/FeeStructures.t.sol</code> or <code>test/WatermarkFeeVariants.t.sol</code>, some
+        at a shorter period; the length does not change the rule.</p>
     </div>
     <figure>
       <svg viewBox="0 0 1000 380" role="img" aria-labelledby="period-title period-desc">
@@ -816,11 +838,28 @@ newWatermark = fee == 0 ? sharesPrice : sharesPrice - scaledFee / 10_000;</code>
       <p>A feed with no code, a reverting, short or malformed reply, a feed call needing more than 100,000 gas, a
         non-positive or absurdly large answer, a change in the feed's decimals or a stale update defers the fee:
         nothing is charged, and the watermark and its benchmark level stay put, so a seeded fund's fee is deferred
-        rather than lost and settlements keep working. A rate raised during the outage does not reach the deferred
-        gain. A fund not yet seeded is seeded at the first usable reading, and gains before it are not charged. The
-        feed address is a constructor argument, so it is part of the module's address: a fund whose shares live on
-        several chains cannot use one <code>BenchmarkFee</code> address everywhere if the feed address differs per
-        chain.</p>
+        rather than lost and settlements keep working. A call that seeds or is due and finds the feed unusable
+        emits <code>BenchmarkDeferred(fund)</code>, although nothing changes, so an outage is visible on-chain. A
+        rate raised during the outage does not reach the deferred gain. A fund not yet seeded is seeded at the
+        first usable reading, and gains before it are not charged. The feed address is a constructor argument, so it
+        is part of the module's address: a fund whose shares live on several chains cannot use one
+        <code>BenchmarkFee</code> address everywhere if the feed address differs per chain.</p>
+      <p id="bench-floor">The benchmark level stored when the watermark last moved, B<sub>0</sub>, also sets a
+        floor. A reading more than <code>maxBenchmarkFallBps</code> below B<sub>0</sub> is raised to
+        B<sub>0</sub> × (1 − <code>maxBenchmarkFallBps</code> ÷ 10,000), rounded up, and the call emits
+        <code>BenchmarkClamped(fund, reading, floor)</code>. With a 30% limit and B<sub>0</sub> at 2,000, a reading
+        of 1,000 is taken as 1,400. Only a due call is clamped; the seed records the reading as it is. The feed is
+        trusted, but a wrong low reading, from a clamped <code>minAnswer</code> or a misconfigured aggregator, would
+        otherwise drop the threshold toward 0, charge the fee rate of almost the whole price, and store that
+        reading as B<sub>0</sub>, so that no fee would be due again until the module is replaced. With the floor, a
+        bad reading's phantom charge is at most the fee rate times <code>maxBenchmarkFallBps</code> of the
+        watermark per share, and B<sub>0</sub> is never stored below the floor. A genuine fall past the floor is
+        credited only down to it, which lowers the fee, and B<sub>0</sub> steps down by at most that much at each
+        watermark move.</p>
+      <p>The limit is a floor rather than a band that defers because B<sub>0</sub> moves only with the watermark,
+        which a deferred call never moves: deferring every reading outside a band would defer the fee for good after
+        a genuine large fall. A high reading needs no cap: it raises the threshold, so it charges nothing and leaves
+        B<sub>0</sub> where it is.</p>
       <p>The feed is read when the call executes, while the fund price can be older: the operator strikes it when
         preparing the settlement, and a rate change re-sends the last settled price. If the benchmark moved in
         between, the outperformance is mismeasured in either direction by about the fee rate times that move. Settle
@@ -828,13 +867,20 @@ newWatermark = fee == 0 ? sharesPrice : sharesPrice - scaledFee / 10_000;</code>
       <p>With a feed that never moves, the threshold is the watermark itself, as in
         <code>PeriodicWatermarkFee</code>. With <code>requireAbsoluteGain</code> set, the fee is due only above
         whichever is higher, the benchmark-carried watermark or the watermark itself.</p>
+      <p>Operating notes. Set <code>maxStaleness</code> just above the feed's heartbeat; nothing ties it there.
+        There is no L2 sequencer-uptime check: on an L2, only <code>maxStaleness</code> keeps out a reading left over
+        from a sequencer outage. The feed and its decimals are immutable, so a deprecated feed or a decimals change
+        defers the fee for good, and replacing the module re-seeds it, forgiving the gains in between.
+        <code>KpkShares</code> restarts its 6-hour clock before calling the module, so a deferred settlement still
+        uses up that window.</p>
 
       <h3 id="no-watermark">No watermark</h3>
       <p><code>NoWatermarkFee</code> drops the loss carry-forward: each charge is 20% of the gain since the
         previous reference, and a fall moves the reference down. Investors then pay again for recovering their
         own losses. With a period, only the price when the period is due counts: the charge is the gain since the
-        reference at that point, and a dip within the period resets nothing. It is here for comparison, not as a
-        candidate.</p>
+        reference at that point, and a dip within the period resets nothing. The swings are the operator's
+        settlement prices, which the fee trusts fully, so noise in them is charged as gain. It is here for
+        comparison, not as a candidate.</p>
     </div>
     <figure>
       <svg id="swing" viewBox="0 0 1000 340" role="img" aria-labelledby="swing-title swing-desc">
@@ -855,7 +901,8 @@ newWatermark = fee == 0 ? sharesPrice : sharesPrice - scaledFee / 10_000;</code>
         run through the same settlements. Pick a scenario or type your own path.</p>
       <p>The simulation follows the contracts, not the formulas: 8-decimal prices, 18-decimal shares and the same
         rounding; the first call seeds; a repeat of the last charged price is skipped; the period clock runs as
-        on-chain; the rate is the same at every settlement, so the lowest-rate rule never changes a fee here; and
+        on-chain; a benchmark reading below <code>BenchmarkFee</code>'s floor is raised to it; the rate is the same
+        at every settlement, so the lowest-rate rule never changes a fee here; and
         <code>KpkShares</code> rejects a settlement whose price is more than 30% from the last settled price, so the
         module never sees it. Investors hold 1,000 shares throughout, every settlement reports NAV ÷ total supply,
         the fee receiver keeps its fee shares, and settlements are at least a day apart, so each one calls the module.</p>
@@ -866,9 +913,10 @@ newWatermark = fee == 0 ? sharesPrice : sharesPrice - scaledFee / 10_000;</code>
       <label class="wide"><span>Benchmark level at each settlement, for <code>BenchmarkFee</code> (blank or 0: feed unusable; missing values repeat the last)</span><input name="bench" type="text" spellcheck="false"></label>
       <label>Days between settlements<input name="days" type="number" step="1" min="1" value="30" inputmode="numeric"></label>
       <label>Fee rate (%)<input name="r" type="number" step="0.5" min="0" max="20" value="20" inputmode="decimal"></label>
-      <label>Crystallization period (days)<input name="period" type="number" step="1" min="0" value="0" inputmode="numeric"></label>
-      <label>Hurdle (% a year)<input name="h" type="number" step="0.5" min="0" value="10" inputmode="decimal"></label>
-      <label>Catch-up (%)<input name="c" type="number" step="1" min="0.01" max="100" value="100" inputmode="decimal"></label>
+      <label>Crystallization period (days)<input name="period" type="number" step="1" min="0" max="730" value="0" inputmode="numeric"></label>
+      <label>Hurdle (% a year)<input name="h" type="number" step="0.5" min="0" max="100" value="10" inputmode="decimal"></label>
+      <label>Catch-up (%)<input name="c" type="number" step="any" min="20.01" max="100" value="100" inputmode="decimal"></label>
+      <label>Largest benchmark fall credited (%)<input name="fall" type="number" step="any" min="0" max="99.99" value="50" inputmode="decimal"></label>
       <label class="check"><input name="abs" type="checkbox">Benchmark requires an absolute gain</label>
     </form>
     <p class="note" id="path-preset-note"></p>
@@ -926,10 +974,11 @@ newWatermark = fee == 0 ? sharesPrice : sharesPrice - scaledFee / 10_000;</code>
       <label>Investor shares<input name="n" type="number" step="1" min="0" value="1000" inputmode="decimal"></label>
       <label>Receiver's shares<input name="rc" type="number" step="1" min="0" value="0" inputmode="decimal"></label>
       <label>Years since the watermark was set<input name="t" type="number" step="0.05" min="0" value="1" inputmode="decimal"></label>
-      <label>Hurdle (% a year)<input name="h" type="number" step="0.1" min="0" value="10" inputmode="decimal"></label>
-      <label>Catch-up (%)<input name="c" type="number" step="1" min="1" max="100" value="100" inputmode="decimal"></label>
+      <label>Hurdle (% a year)<input name="h" type="number" step="0.1" min="0" max="100" value="10" inputmode="decimal"></label>
+      <label>Catch-up (%)<input name="c" type="number" step="any" min="20.01" max="100" value="100" inputmode="decimal"></label>
       <label>Benchmark return since then (%)<input name="b" type="number" step="0.1" min="-99" value="10" inputmode="decimal"></label>
-      <label>Crystallization period (years)<input name="period" type="number" step="0.05" min="0" value="0" inputmode="decimal"></label>
+      <label>Largest benchmark fall credited (%)<input name="fall" type="number" step="any" min="0" max="99.99" value="50" inputmode="decimal"></label>
+      <label>Crystallization period (years)<input name="period" type="number" step="0.05" min="0" max="2" value="0" inputmode="decimal"></label>
       <label class="check"><input name="abs" type="checkbox">Benchmark requires an absolute gain</label>
     </form>
     <p class="warn" id="calc-warn" aria-live="polite"></p>
@@ -956,7 +1005,9 @@ newWatermark = fee == 0 ? sharesPrice : sharesPrice - scaledFee / 10_000;</code>
       <p>Requests are approved at the price the operator passed in, which is the price before the fee
         shares were minted. Alice and Bob each hold 1,000 shares, NAV goes from $2,000 to $2,400, and Bob
         redeems in the settlement that charges the fee. Bob is paid $1,200 and pays nothing. Alice, whose
-        fair fee is $40, ends up paying $75.00. Under Exact the same arithmetic gives $77.42.</p>
+        fair fee is $40, ends up paying $75.00. Under Exact the same arithmetic gives $77.42. With a period of 0,
+        any settlement that charges and approves redemptions does this; charge in a <code>processRequests</code>
+        call with no requests first, then approve at the post-fee price.</p>
 
       <h3>Turning the fee off and on charges the gap</h3>
       <p>While the rate is 0 or no module is set, <code>KpkShares</code> does not call the module, so the
@@ -980,7 +1031,10 @@ newWatermark = fee == 0 ? sharesPrice : sharesPrice - scaledFee / 10_000;</code>
       <p>Each asset flagged <code>isFeeModuleAsset</code> is priced in its own unit but feeds the same
         watermark. With USDT at $0.995, a USDT settlement at a flat USD NAV reads as a 0.5% gain and is
         charged. The first settlement in a newly added asset also skips the 30% price-deviation check: a
-        mistyped price of 2.00 minted 100 shares, 9.09% of supply, in one call.</p>
+        mistyped price of 2.00 minted 100 shares, 9.09% of supply, in one call. A second fee asset also defeats the
+        <a href="#shared">repeat-price skip</a>: a rate change naming it can resend a price struck before the last
+        fee was minted, which a module with a post-fee watermark charges again. A fund that uses a module needs
+        exactly one fee asset.</p>
     </div>
   </section>
 
@@ -999,7 +1053,8 @@ newWatermark = fee == 0 ? sharesPrice : sharesPrice - scaledFee / 10_000;</code>
       <dd>The original module. Collects about 16.7% of a configured 20% even in its best case, less when the
         receiver holds shares. Choose it only if that discount is intended.</dd>
       <dt><span class="swatch sw-hard"></span>HardHurdleFee</dt>
-      <dd>Use when investors should keep a minimum return fee-free. Works at any crystallization period.</dd>
+      <dd>Use when investors should keep a minimum return fee-free. With a shorter period than a year it is kept
+        within each charge's window only; for a yearly minimum, use a one-year period.</dd>
       <dt><span class="swatch sw-soft"></span>SoftHurdleFee, <span class="swatch sw-catch"></span>CatchUpHurdleFee</dt>
       <dd>Use with a crystallization period, typically a year; at every settlement almost any gain clears the
         hurdle. Prefer the catch-up, which avoids the jump in the fee at the hurdle.</dd>
@@ -1007,11 +1062,13 @@ newWatermark = fee == 0 ? sharesPrice : sharesPrice - scaledFee / 10_000;</code>
       <dd>Use when fees should crystallize at most once per period, as ESMA's once-a-year default expects; the period is rolling, not tied to calendar dates. Investors who
         redeem mid-period escape that period's fee; those who subscribe mid-period pay for gains made before
         they joined. With this module and the five built on it, send a rate raise mid-period: it applies from the
-        period after next, while a raise sent once a period has run can wait one period more.</dd>
+        period after next, while a raise sent once a period has run can wait one period more. If the rate may rise,
+        use a period longer than any price lag.</dd>
       <dt><span class="swatch sw-bench"></span>BenchmarkFee</dt>
       <dd>Use when the mandate is to beat a market. Set <code>requireAbsoluteGain</code> unless charging in a
         year when investors lost money is intended. Needs a feed at the same address on every chain the
-        shares live on.</dd>
+        shares live on, a <code>maxStaleness</code> just above its heartbeat, and a
+        <code>maxBenchmarkFallBps</code> above any fall the benchmark is expected to make between charges.</dd>
       <dt><span class="swatch sw-nowm"></span>NoWatermarkFee</dt>
       <dd>For comparison only: investors pay again for recovering their own losses.</dd>
       <dt>Every module</dt>
@@ -1028,7 +1085,8 @@ newWatermark = fee == 0 ? sharesPrice : sharesPrice - scaledFee / 10_000;</code>
     tests in <code>test/WatermarkFeeVariants.t.sol</code> and <code>test/FeeStructures.t.sol</code>; pull request
     <a href="https://github.com/karpatkey/onchain-investment-vehicles/pull/66">#66</a>. Worked examples and the
     calculator use each module's formula without on-chain rounding; the price-path simulation uses the contracts'
-    integer arithmetic. Written 2026-11-04; updated 2026-11-07 for the review fixes.</p>
+    integer arithmetic. Written 2026-11-04; updated 2026-11-07 for the review fixes, and 2026-12-21 for the
+    benchmark floor and the constructor limits.</p>
 </footer>
 
 <script>
@@ -1227,7 +1285,9 @@ newWatermark = fee == 0 ? sharesPrice : sharesPrice - scaledFee / 10_000;</code>
     if (id === 'hard') { due = H; a = r * (P - H); }
     else if (id === 'soft') { due = H; a = r * (P - W); }
     else if (id === 'catch') { due = H; a = Math.min(o.c * (P - H), r * (P - W)); }
-    else if (id === 'bench') { due = W * (1 + o.b); if (o.abs) due = Math.max(due, W); a = r * (P - due); }
+    else if (id === 'bench') {
+      due = W * Math.max(1 + o.b, 1 - o.fall); if (o.abs) due = Math.max(due, W); a = r * (P - due);
+    }
     else { due = W; a = r * (P - W); } // periodic, nowm
     if (P <= due * (1 + 1e-12)) return { fee: 0, wm: id === 'nowm' ? P : W, due };
     if (N === 0) return { fee: 0, wm: P, due };
@@ -1241,14 +1301,17 @@ newWatermark = fee == 0 ? sharesPrice : sharesPrice - scaledFee / 10_000;</code>
   function calc() {
     const v = k => Number(form.elements[k].value);
     const W = v('w'), P = v('p'), r = v('r') / 100, N = v('n'), R = v('rc');
-    const o = { t: v('t'), h: v('h') / 100, c: v('c') / 100, b: v('b') / 100, period: v('period'),
-                abs: form.elements.abs.checked };
+    const o = { t: v('t'), h: v('h') / 100, c: v('c') / 100, b: v('b') / 100, fall: v('fall') / 100,
+                period: v('period'), abs: form.elements.abs.checked };
     out.replaceChildren();
-    const nums = [W, P, r, N, R, o.t, o.h, o.c, o.b, o.period];
+    const nums = [W, P, r, N, R, o.t, o.h, o.c, o.b, o.fall, o.period];
+    // The hurdle, catch-up, fall and period limits are the constructors', in basis points and days.
     if (!nums.every(Number.isFinite) || W <= 0 || P <= 0 || r < 0 || r > 1 || N < 0 || R < 0 || o.t < 0
-        || o.h < 0 || o.c <= 0 || o.c > 1 || o.b <= -1 || o.period < 0) {
-      warn.textContent = 'Enter positive prices, rates from 0 to 100% (catch-up above 0), a benchmark return above '
-        + '-100%, and share counts and years of 0 or more.';
+        || o.h < 0 || o.h > 1 || Math.round(o.c * 10000) < 2001 || o.c > 1 || o.b <= -1
+        || o.fall < 0 || Math.round(o.fall * 10000) >= 10000 || o.period < 0 || o.period > 2) {
+      warn.textContent = 'Enter positive prices, a fee rate from 0 to 100%, a hurdle from 0 to 100%, a catch-up '
+        + 'above 20% up to 100%, a benchmark return above -100%, a credited fall of 0 or more and below 100%, a '
+        + 'period of 0 to 2 years (730 days), and share counts and years of 0 or more.';
       return;
     }
     warn.textContent = '';
@@ -1427,16 +1490,21 @@ newWatermark = fee == 0 ? sharesPrice : sharesPrice - scaledFee / 10_000;</code>
   // The six modules built on PeriodicWatermarkFee, once their period has run.
   function dueCharge(id, st, P, W, r, elapsed, level, o) {
     if (id === 'bench') {
-      if (level === 0n) return { fee: 0n, wm: W, thr: null, note: 'feed unusable: fee deferred' };
+      if (level === 0n) return { fee: 0n, wm: W, thr: null, note: 'feed unusable: fee deferred (BenchmarkDeferred)' };
+      // BenchmarkFee's floor: a reading more than `fall` below B0 is raised to it (BenchmarkClamped).
+      const floor = mulDiv(st.B0, BPS - o.fall, BPS, true);
+      const clamp = level < floor
+        ? `benchmark reading ${fmt(p8(level), 2)} raised to the floor ${fmt(p8(floor), 2)}` : '';
+      if (clamp) level = floor;
       const relative = mulDiv(W, level, st.B0, true);
       const T = o.abs && relative < W ? W : relative;
       if (P <= T) {
-        return { fee: 0n, wm: W, thr: T,
-                 note: P <= relative ? 'no outperformance: nothing charged' : 'beat the benchmark, but below the watermark itself' };
+        const why = P <= relative ? 'no outperformance: nothing charged' : 'beat the benchmark, but below the watermark itself';
+        return { fee: 0n, wm: W, thr: T, note: clamp ? `${clamp}; ${why}` : why };
       }
       const res = sizeExact(st.S, P, (P - T) * r);
       if (res.fee !== 0n || res.wm !== W) st.B0 = level;
-      return { ...res, thr: T };
+      return { ...res, thr: T, clamp };
     }
     if (id === 'periodic' || id === 'nowm') {
       if (P < W && id === 'nowm') return { fee: 0n, wm: P, thr: W, note: 'fell: reference reset to this price' };
@@ -1454,7 +1522,7 @@ newWatermark = fee == 0 ? sharesPrice : sharesPrice - scaledFee / 10_000;</code>
   function moduleCall(id, st, P, t, level, o) {
     if (st.W === 0n) {
       if (id === 'bench') {
-        if (level === 0n) return { fee: 0n, thr: null, note: 'not seeded: feed unusable' };
+        if (level === 0n) return { fee: 0n, thr: null, note: 'not seeded: feed unusable (BenchmarkDeferred)' };
         st.B0 = level;
       }
       st.W = P; st.last = 0n; st.setAt = t;
@@ -1477,6 +1545,7 @@ newWatermark = fee == 0 ? sharesPrice : sharesPrice - scaledFee / 10_000;</code>
     st.last = res.fee !== 0n ? P : 0n;
     if (family) st.setAt = t;
     if (!res.note) res.note = res.fee !== 0n ? 'charged' : 'fee rounds to 0 shares: watermark moves';
+    if (res.clamp) res.note = `${res.clamp}; ${res.note}`;
     return res;
   }
 
@@ -1682,22 +1751,26 @@ newWatermark = fee == 0 ? sharesPrice : sharesPrice - scaledFee / 10_000;</code>
     const navs = parseList(f.navs.value, 18, false);
     const levels = parseList(f.bench.value, 8, true);
     const v = k => Number(f[k].value);
-    const days = v('days'), r = v('r'), period = v('period'), h = v('h'), c = v('c');
+    const days = v('days'), r = v('r'), period = v('period'), h = v('h'), c = v('c'), fall = v('fall');
     let problem = '';
     if (!navs || navs.length < 2 || navs.length > 30 || navs.some(x => x === 0n)) {
       problem = 'Enter 2 to 30 NAVs above 0, separated by commas, such as 1000, 1100, 950.';
     } else if (!levels) {
       problem = 'Enter benchmark levels as numbers separated by commas; leave one blank or 0 for an unusable feed.';
-    } else if (![days, r, period, h, c].every(Number.isFinite) || !Number.isInteger(days) || days < 1
-               || r < 0 || r > 20 || !Number.isInteger(period) || period < 0 || h < 0 || c < 0.01 || c > 100) {
-      problem = 'Use whole days of at least 1, a fee rate from 0 to 20% (KpkShares\u2019 maximum), whole period days, '
-        + 'a hurdle of 0 or more and a catch-up from 0.01 to 100%.';
+    } else if (![days, r, period, h, c, fall].every(Number.isFinite) || !Number.isInteger(days) || days < 1
+               || r < 0 || r > 20 || !Number.isInteger(period) || period < 0 || period > 730 || h < 0 || h > 100
+               || Math.round(c * 100) < 2001 || c > 100 || fall < 0 || Math.round(fall * 100) >= 10000) {
+      // The period, hurdle, catch-up and fall limits are the modules' constructor checks.
+      problem = 'Use whole days of at least 1, a fee rate from 0 to 20% (KpkShares\u2019 maximum), whole period days '
+        + 'from 0 to 730, a hurdle from 0 to 100%, a catch-up above 20% up to 100%, and a credited benchmark fall of '
+        + '0 or more and below 100%.';
     }
     pwarn.textContent = problem;
     if (problem) return;
     while (levels.length < navs.length) levels.push(levels[levels.length - 1]);
     const o = { step: BigInt(days) * DAY, rate: BigInt(Math.round(r * 100)), period: BigInt(period) * DAY,
-                hurdle: BigInt(Math.round(h * 100)), catchUp: BigInt(Math.round(c * 100)), abs: f.abs.checked };
+                hurdle: BigInt(Math.round(h * 100)), catchUp: BigInt(Math.round(c * 100)),
+                fall: BigInt(Math.round(fall * 100)), abs: f.abs.checked };
     const sims = Object.fromEntries(CALC_MODULES.map(m => [m.id, simulate(m.id, navs, levels, o)]));
     const m = CALC_MODULES.find(x => x.id === pathModule);
     const s = sims[pathModule];
