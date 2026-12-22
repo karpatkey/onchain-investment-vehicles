@@ -46,21 +46,25 @@ import {PeriodicWatermarkFee} from "./PeriodicWatermarkFee.sol";
 ///         threshold never falls below `(10_000 - maxBenchmarkFallBps) / 10_000` of the watermark. The feed is
 ///         trusted, but a wrong low reading (a clamped `minAnswer`, a misconfigured aggregator) would otherwise
 ///         drop the threshold toward 0 and charge `feePct` of almost the whole price. When the watermark moves, B0
-///         takes the reading itself, not the floor, so the next call measures from the reading: a reading that
-///         stays wrong charges no second phantom gain, and a genuine fall past the floor is credited only down to
-///         it, the rest forgiven. Once a wrong low reading is B0, the true level looks like a rise, so the fee
-///         stops until the fund beats it or the module is replaced, in investors' favour. A floor rather than a
-///         band that defers: B0 moves only with the watermark, which a deferred call never moves, so deferring
-///         past a band would defer the fee for good after a genuine large fall.
+///         takes the reading itself, not the floor, so the next call measures from the reading: a wrong reading
+///         that stays put charges no second phantom gain, and a genuine fall past the floor is credited only down
+///         to it, the rest forgiven. The floor bounds each call, not the total: a reading that moves in steps, each
+///         inside the floor, is charged at each step, as a genuine move in steps is. Once a wrong low reading is
+///         B0, the true level looks like a rise, so the fee stops until the fund beats it or the module is
+///         replaced, in investors' favour. A floor rather than a band that defers: B0 moves only with the
+///         watermark, which a deferred call never moves, so deferring past a band would defer the fee for good
+///         after a genuine large fall.
 ///
 ///         Nothing bounds a high reading or the seed. A high reading raises the threshold; if the price still
-///         clears it, the call charges and stores it as B0, and the return to the true level can charge once more,
-///         against a threshold the floor bounds as above. The seed stores its reading as B0 as it is: a wrong high
-///         seed charges once, when the true level returns, and a wrong low seed stops the fee as above. Check
-///         `benchmarkAtWatermark` after the seed
+///         clears it, the watermark moves (with a charge, or without one when there are no investor shares or the
+///         fee rounds to 0 shares) and B0 takes the high reading, so the return to the true level is charged like
+///         a fall, against thresholds the floor bounds as above. The seed stores its reading as B0 as it is: a
+///         wrong high seed is charged the same way when the true level returns, and a wrong low seed stops the fee
+///         as above. Check `benchmarkAtWatermark` after the seed
 ///         (pinned: test/FeeStructures.t.sol::test_benchmark_badLowReadingIsRaisedToTheFloor,
 ///         test/FeeStructures.t.sol::test_benchmark_floorRoundsUpAtItsEdge,
 ///         test/FeeStructures.t.sol::test_benchmark_genuineFallPastTheFloorIsCreditedOnce,
+///         test/FeeStructures.t.sol::test_benchmark_steppedReturnIsChargedAtEachStep,
 ///         test/FeeStructures.t.sol::test_benchmark_badHighSeedChargesOnce,
 ///         test/FeeStructures.t.sol::test_benchmark_highReadingStoredByAChargeChargesOnceMore).
 ///
@@ -131,8 +135,8 @@ contract BenchmarkFee is PeriodicWatermarkFee {
         requireAbsoluteGain = requireAbsoluteGain_;
     }
 
-    /// @dev Charges `feePct` of the gain above the benchmark-adjusted watermark, and records the level it measured
-    ///      against whenever the watermark moves.
+    /// @dev Charges `feePct` of the gain above the benchmark-adjusted watermark, and records the feed's reading
+    ///      (not the floored level the threshold used) whenever the watermark moves.
     function _crystallizeDue(uint256 sharesPrice, uint256 watermark, uint256 feePct, uint256 netSupply, uint256)
         internal
         override
