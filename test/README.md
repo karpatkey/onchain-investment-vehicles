@@ -34,7 +34,9 @@ This directory contains the reorganized test suite for the `kpkShares` contract,
 - **`CcipOivDeployer.t.sol`** - Tests for the CCIP OIV deployer (`CcipOivDeployerTest`)
 - **`KpkOivFactory.t.sol`** - Tests for the OIV factory (`KpkOivFactoryTest`, `KpkOivFactoryUnitTest`)
 - **`KpkOivFactoryRegistry.t.sol`** - Tests for the curated external-fund registry (`KpkOivFactoryRegistryTest`)
-- **`WatermarkFee.t.sol`** - Tests for the `WatermarkFee` performance-fee module (`WatermarkFeeTest`)
+- **`WatermarkFee.t.sol`** - Shared watermark mechanics (seeding, per-fund isolation), exercised through `WatermarkFee` (`WatermarkFeeTest`)
+- **`WatermarkFeeVariants.t.sol`** - Fee modules driven through `KpkShares`, every settlement priced at NAV / totalSupply (`WatermarkFeeVariantsTest`): the three watermark variants and a hard hurdle; a rate change right after a charge minting nothing, for every module; regressions for the periodic lowest-rate rule (a raise mid-period, right after a charge or with a stale settled price, and two rate changes before a settlement); `BenchmarkFee`; a check that `CatchUpHurdleFee.MIN_CATCH_UP_BPS` tracks KpkShares' `MAX_FEE_RATE`; and fuzzing of `ExactWatermarkFee`'s fee math
+- **`FeeStructures.t.sol`** - Periodic, hurdle (hard, soft, catch-up), benchmark and no-watermark fee modules called directly, with their constructor checks, plus the shared zero-price and repeat-price handling and `PostFeeWatermarkFee`'s watermark rounding (`FeeStructuresTest`)
 - **`CcipNetworksSync.t.sol`** - Guards the hardcoded per-chain CCIP constants against `script/ccip-networks.json` (`CcipNetworksSyncTest`)
 - **`EmptyCodehashSync.t.sol`** - Guards the copies of the canonical `Empty` bytecode against drift (`EmptyCodehashSyncTest`)
 
@@ -46,6 +48,7 @@ These files inherit from `kpkSharesTestBase` (the `kpkShares.*` ones), from `Oiv
 - **`OivTestConstants.sol`** - Shared base (`OivTestConstants`) aliasing the canonical Safe/Zodiac infra addresses for the OIV suites
 - **`mocks/tokens.sol`** - `Mock_ERC20` token used across the suite
 - **`mocks/MockCcipRouter.sol`** - Mock CCIP router used by deployer/factory tests
+- **`mocks/MockFeed.sol`** - Settable Chainlink-style feed (`MockFeed`) used by the `BenchmarkFee` tests
 
 ## 🚀 How to Use
 
